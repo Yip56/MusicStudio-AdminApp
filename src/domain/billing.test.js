@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   BILLING_TERMS, termMonths, assertBillingTerm, assertCommissionPct, resolveCommissionPct,
-  standardMonthlyFee, resolveMonthlyFee, getBillingPeriod, periodFee, getFinalPeriod, buildBillingPatch,
+  standardMonthlyFee, resolveMonthlyFee, getBillingPeriod, periodFee, getFinalPeriod, buildBillingPatch, buildRatePatch, ratesForMonth,
   validateDiscount, isDiscountActiveFor, calcDiscountAmount, DEFAULT_COMMISSION_PCT,
 } from "./billing.js";
 import { buildEnrolmentRow, buildCollectionSnapshot, calcLine } from "./payroll.js";
@@ -229,5 +229,38 @@ describe("discounts", () => {
     expect(r.net).toBe(160);
     expect(r.gross).toBe(160);
     expect(r.teacherCut).toBe(80);
+  });
+});
+
+describe("dated rates", () => {
+  const fees = { Piano: { Beginner: { "60": 160 }, "Grade 1": { "60": 175 } } };
+  const base = () => mk();
+  it("a fee change from a month leaves earlier months alone", () => {
+    const e = { ...base(), ...buildRatePatch(base(), { syllabus: base().syllabus, grade: base().grade, feeAmount: 175, commissionPct: "", effectiveFrom: "2026-10" }) };
+    expect(resolveMonthlyFee(e, "2026-09", fees, {})).toBe(standardMonthlyFee(base(), fees, {}));
+    expect(resolveMonthlyFee(e, "2026-10", fees, {})).toBe(175);
+    expect(resolveMonthlyFee(e, "2027-03", fees, {})).toBe(175);
+  });
+  it("only-this-month reverts the month after", () => {
+    const e = { ...base(), ...buildRatePatch(base(), { syllabus: base().syllabus, grade: base().grade, feeAmount: 100, commissionPct: "", effectiveFrom: "2026-10", onlyThisMonth: true }) };
+    expect([resolveMonthlyFee(e, "2026-10", fees, {}), resolveMonthlyFee(e, "2026-11", fees, {})]).toEqual([100, standardMonthlyFee(base(), fees, {})]);
+    expect(e.feeOverride).toBeNull();
+  });
+  it("a past correction touches only the changed field and keeps later entries", () => {
+    let e = { ...base(), ...buildRatePatch(base(), { syllabus: base().syllabus, grade: "Grade 1", feeAmount: "", commissionPct: "", effectiveFrom: "2026-11" }) };
+    e = { ...e, ...buildRatePatch(e, { syllabus: e.syllabus, grade: "Grade 1", feeAmount: "", commissionPct: 70, effectiveFrom: "2026-09" }) };
+    expect(ratesForMonth(e, "2026-09")).toMatchObject({ grade: base().grade, commissionPct: 70 });
+    expect(ratesForMonth(e, "2026-12")).toMatchObject({ grade: "Grade 1", commissionPct: 70 });
+    expect(resolveCommissionPct(e, {}, "2026-08")).toBe(60);
+  });
+  it("rejects finalized and pre-start months, and no-ops return {}", () => {
+    const f = { syllabus: base().syllabus, grade: base().grade, feeAmount: 175, commissionPct: "" };
+    expect(() => buildRatePatch(base(), { ...f, effectiveFrom: "2026-10", finalizedMonths: ["2026-10"] })).toThrow(/finalized/);
+    expect(() => buildRatePatch(base(), { ...f, effectiveFrom: "2026-01" })).toThrow(/before/);
+    expect(buildRatePatch(base(), { ...f, feeAmount: "", effectiveFrom: "2026-10" })).toEqual({});
+  });
+  it("legacy feeOverride behaves as before", () => {
+    const e = mk({ feeOverride: { amount: 180, effectiveFrom: "2026-10" } });
+    expect([resolveMonthlyFee(e, "2026-09", fees, {}), resolveMonthlyFee(e, "2026-10", fees, {})]).toEqual([standardMonthlyFee(e, fees, {}), 180]);
   });
 });

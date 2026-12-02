@@ -1,6 +1,8 @@
 import { useState } from "react";
-import { Stat, Card, Avatar, Badge, SectionTitle, Btn } from "../components/UI.jsx";
-import { getMergedSessionsForDate, getPeriodRange, getScheduledCountInRange, getAttendedCountInRange } from "../domain/enrolments.js";
+import { Stat, Card, Avatar, Badge, SectionTitle, Btn, FilterChip, Modal, Sel } from "../components/UI.jsx";
+import { getMergedSessionsForDate, getPeriodRange } from "../domain/enrolments.js";
+import { summariseAttendance } from "../domain/attendanceReport.js";
+import { addMonths, ymOfDate, lastDayOfMonth, formatYMLong } from "../domain/time.js";
 import { buildMonthRows } from "../domain/payroll.js";
 import { snapshotRowToDisplay } from "../domain/months.js";
 import { summariseDeposits } from "../domain/deposits.js";
@@ -41,8 +43,52 @@ function AttendanceBarChart({ data, T }) {
   );
 }
 
+const rateColor = r => r >= 0.8 ? "#14CA74" : r >= 0.5 ? "#FDB52A" : "#FF5A65";
+
+// Attendance for any past month, overall and per teacher
+function AttendanceDetail({ T, onClose, ctx }) {
+  const curYM = ymOfDate(TODAY);
+  const [ym, setYm] = useState(curYM);
+  const months = Array.from({ length: 24 }, (_, i) => addMonths(curYM, -i));
+  const r = summariseAttendance(ctx, `${ym}-01`, lastDayOfMonth(ym), TODAY);
+  const cell = { padding: "9px 10px", fontSize: 12, color: T.text, borderBottom: `0.6px solid ${T.border}` };
+  const head = { ...cell, fontSize: 10, fontWeight: 600, color: T.muted, textTransform: "uppercase", background: T.panel2 };
+  const pct = x => `${Math.round(x * 100)}%`;
+  const rows = [{ id: "all", name: "Overall", ...r.overall }, ...r.teachers];
+  return (
+    <Modal T={T} title="Attendance — detailed info" width={620} onClose={onClose}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <Sel T={T} label="Month" value={ym} onChange={e => setYm(e.target.value)}>
+          {months.map(m => <option key={m} value={m}>{formatYMLong(m)}</option>)}
+        </Sel>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
+          <span style={{ fontSize: 28, fontWeight: 600, color: rateColor(r.overall.rate) }}>{pct(r.overall.rate)}</span>
+          <span style={{ fontSize: 12, color: T.muted }}>{r.overall.attended} attended of {r.overall.scheduled} lessons held so far · {r.overall.total} in the month · {r.overall.absent} marked absent</span>
+        </div>
+        <div style={{ overflowX: "auto", border: `0.6px solid ${T.border2}`, borderRadius: 8 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 420 }}>
+            <thead><tr>{["Teacher", "Attended", "Absent", "Lessons", "Rate"].map((h, i) => <th key={h} style={{ ...head, textAlign: i ? "right" : "left" }}>{h}</th>)}</tr></thead>
+            <tbody>
+              {rows.map(t => (
+                <tr key={t.id} style={t.id === "all" ? { fontWeight: 700 } : undefined}>
+                  <td style={cell}>{t.name}</td>
+                  <td style={{ ...cell, textAlign: "right" }}>{t.attended}</td>
+                  <td style={{ ...cell, textAlign: "right" }}>{t.absent}</td>
+                  <td style={{ ...cell, textAlign: "right" }}>{t.total}</td>
+                  <td style={{ ...cell, textAlign: "right", color: t.total ? rateColor(t.rate) : T.text, fontWeight: 600 }}>{t.total ? pct(t.rate) : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div style={{ fontSize: 11, color: T.muted }}>Lessons = every lesson in the month, including ones not held yet. Rate = attended ÷ lessons already due; unmarked ones count as not attended.</div>
+      </div>
+    </Modal>
+  );
+}
+
 export default function Dashboard({
-  students, enrolments, deposits, teachers, instruments, tables, attendance, calendar, adminFlatFee,
+  students, enrolments, deposits, teachers, instruments, tables, attendance, calendar, deferrals, adminFlatFee,
   monthSnapshots, monthRevisions, T, isMobile, currentUser,
 }) {
   const now = new Date();
@@ -60,13 +106,11 @@ export default function Dashboard({
   // Attendance chart: this week / month / year, counting lessons already due (up to today).
   // Per enrolment, so a two-instrument student counts once per class.
   const [period, setPeriod] = useState("month");
+  const [detailOpen, setDetailOpen] = useState(false);
   const range = getPeriodRange(period, TODAY);
-  const upTo  = range.to < TODAY ? range.to : TODAY;
-  const scheduledFor = list => list.reduce((a, e) => a + getScheduledCountInRange(e, range.from, upTo, calendar), 0);
-  const attendedFor  = list => list.reduce((a, e) => a + getAttendedCountInRange(e.id, range.from, upTo, attendance), 0);
-  const totalScheduled = scheduledFor(enrolments);
-  const totalAttended  = attendedFor(enrolments);
-  const attendanceRate = totalScheduled > 0 ? totalAttended / totalScheduled : 0;
+  const attCtx = { enrolments, teachers: teachers ?? [], attendance, calendar, deferrals };
+  const att = summariseAttendance(attCtx, range.from, range.to, TODAY);
+  const attendanceRate = att.overall.rate;
 
   // Revenue: a finalized month is read from its snapshot (latest revision wins); otherwise live.
   // Applied deposits are recognised once, through the final fee they offset — never on top of it.
@@ -83,16 +127,13 @@ export default function Dashboard({
   const depositSummary  = summariseDeposits(deposits);
   const incomplete      = deposits.filter(d => d.status === "pending").length;
 
-  // Per-teacher chart data
-  const teacherChartData = (teachers ?? []).map(t => {
-    const mine = enrolments.filter(e => e.teacherId === t.id);
-    return { label: t.name.split(" ").slice(-1)[0], attended: attendedFor(mine), scheduled: scheduledFor(mine) };
-  });
+  const teacherChartData = att.teachers.map(t => ({ label: t.name.split(" ").slice(-1)[0], attended: t.attended, scheduled: t.scheduled }));
 
   const firstName = currentUser?.displayName?.split(" ")[0] || "Admin";
 
   return (
     <div>
+      {detailOpen && <AttendanceDetail T={T} onClose={() => setDetailOpen(false)} ctx={attCtx} />}
       {/* Page header */}
       <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: 24, flexWrap: "wrap", gap: 12 }}>
         <div>
@@ -142,31 +183,35 @@ export default function Dashboard({
         {/* Revenue / attendance chart card */}
         <div style={{
           background: T.panel, border: `0.6px solid ${T.border2}`, borderRadius: 12,
-          padding: 24, boxShadow: "1px 1px 1px 0px rgba(16,25,52,0.4)"
+          padding: isMobile ? 18 : 24, boxShadow: "1px 1px 1px 0px rgba(16,25,52,0.4)",
+          display: "flex", flexDirection: "column", gap: 18, minWidth: 0,
         }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
             <span style={{ fontSize: 16, fontWeight: 500, color: T.text }}>Attendance Overview</span>
-            <div data-search="dashboard.attendance-period" style={{ display: "flex", gap: 5 }}>
+            <div data-search="dashboard.attendance-period" style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
               {[["week", "Week"], ["month", "Month"], ["year", "Year"]].map(([k, label]) => (
-                <Btn key={k} T={T} variant={period === k ? "active" : "ghost"} style={{ padding: "4px 11px", fontSize: 11 }} onClick={() => setPeriod(k)}>{label}</Btn>
+                <FilterChip key={k} T={T} label={label} active={period === k} onClick={() => setPeriod(k)} />
               ))}
             </div>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 20 }}>
-            <div style={{ fontSize: 24, fontWeight: 600, color: T.text }}>
+          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px 10px" }}>
+            <div style={{ fontSize: 28, fontWeight: 600, color: T.text, lineHeight: 1.1 }}>
               {Math.round(attendanceRate * 100)}%
             </div>
             <span style={{
-              fontSize: 10, fontWeight: 500, padding: "2px 5px", borderRadius: 2,
+              fontSize: 10, fontWeight: 500, padding: "2px 6px", borderRadius: 2,
               background: "rgba(5,193,104,0.2)", color: "#14CA74", border: "0.6px solid rgba(5,193,104,0.2)"
             }}>Attendance this {period}</span>
           </div>
           <div style={{ height: 200 }}>
             <AttendanceBarChart data={teacherChartData} T={T} />
           </div>
-          <div style={{ display: "flex", justifyContent: "space-between", marginTop: 12, fontSize: 11 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "4px 16px", fontSize: 11 }}>
             <span style={{ color: T.muted }}>Potential: RM {potentialGross.toFixed(2)}</span>
             <span style={{ color: "#14CA74" }}>Collected: RM {totalCollected.toFixed(2)}</span>
+          </div>
+          <div style={{ borderTop: `0.6px solid ${T.border}`, paddingTop: 16 }}>
+            <Btn T={T} variant="ghost" style={{ width: "100%", padding: "10px 16px" }} onClick={() => setDetailOpen(true)}>Detailed info</Btn>
           </div>
         </div>
 

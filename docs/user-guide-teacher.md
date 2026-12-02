@@ -104,10 +104,9 @@ To cancel a one-off class, open its card and click **Cancel Booking**, then **Ye
 1. Click **Students** in the menu.
 2. You see one row for every class you teach: student, instrument, grade, day, time and fee type.
    ![The students list](TODO)
-3. Use the search box to find a student by name or instrument, or tap an instrument chip above the list to show only that instrument.
+3. Use the search box to find a student by name. To narrow the list, click the box and pick a filter (for example an instrument, or **Stopped** to see students who have finished lessons); it appears as a tag in the box. Click the **×** on a tag to remove it, or **Clear all** to start over.
 4. A student with two instruments shows a purple **2 instruments** label. Only the instruments you teach are listed for you.
-5. Click **Show stopped** to include students who have finished lessons with the studio.
-6. Click a student's row (on a phone, tap their card) to see their class details. On a computer the details open in a panel beside the list; on a phone they slide up from the bottom — drag down or tap **✕** to close.
+6. Click a student's row (on a phone, tap their card) to see their class details. On a computer the details open in a pop-up window; on a phone they slide up from the bottom — drag down or tap **✕** to close.
 
 ---
 
@@ -117,7 +116,7 @@ Teachers **ask** for a grade change; the administrator approves it. You cannot c
 
 1. Click **Students**.
 2. Find the right student **and the right instrument** (a student with two instruments has a row for each).
-3. Click the student's row (or the **Click to edit** button at the end of it) to open the details panel, then click **Update Grade**. (Click the row again to close the panel.)
+3. Click the student's row (or the **Details** button at the end of it) to open the details pop-up, then click **Update Grade**. (Press Esc or click outside it to close.)
    ![The Update Grade window](TODO)
 4. The next grade up is already selected. You can pick a different grade, but not the student's current one. Write a short reason, and click **Send Request**.
 5. The administrator is notified. When they approve it, the grade on the student's row changes.

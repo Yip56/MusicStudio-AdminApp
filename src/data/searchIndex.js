@@ -35,14 +35,13 @@ export const SEARCH_ENTRIES = [
   // ── Calendar
   { id: "calendar.month",       page: "calendar", label: "Month calendar",           keywords: ["date picker", "previous month", "next month", "pick a day", "go to date"] },
   { id: "calendar.my-classes",  page: "calendar", label: "My classes only (admins who teach)", keywords: ["my students", "own classes", "filter mine", "teacher profile"], roles: ["admin", "sysadmin"] },
-  { id: "calendar.views",       page: "calendar", label: "Calendar view switcher",   keywords: ["day view", "month view", "both", "switch view", "layout"] },
   { id: "calendar.book",        page: "calendar", label: "Book a room / extra session", keywords: ["one-off", "extra class", "book session", "room booking", "reserve room", "clash", "make-up class"] },
   { id: "calendar.close-day",   page: "calendar", label: "Mark day closed",          keywords: ["holiday", "closure", "studio closed", "no classes", "close studio"], roles: ADMIN },
   { id: "calendar.run-holiday", page: "calendar", label: "Run classes on a public holiday", keywords: ["open on holiday", "work on holiday", "override holiday"], roles: ADMIN },
 
   // ── Students
   { id: "students.search",     page: "students", label: "Search students",           keywords: ["find student", "look up", "filter by name"] },
-  { id: "students.filters",    page: "students", label: "Filter students",           keywords: ["by instrument", "deposit pending", "stopped students", "show stopped", "chips"] },
+  { id: "students.filters",    page: "students", label: "Filter students",           keywords: ["by instrument", "by teacher", "deposit pending", "stopped students", "show stopped", "filter tags", "chips"] },
   { id: "students.table",      page: "students", label: "Student list",              keywords: ["all students", "enrolments", "table", "who learns what", "teacher of student"] },
   { id: "students.form",       page: "students", label: "Register a new student",    keywords: ["add student", "new student", "enrol", "sign up", "registration", "new pupil", "+ register"], roles: ADMIN, open: "register" },
   { id: "students.instrument", page: "students", label: "Add another instrument to a student", keywords: ["second instrument", "+ instrument", "extra instrument", "new enrolment"], roles: ADMIN, open: "selectFirst", hint: "Opens the first student's details — pick the student you want." },
@@ -56,6 +55,7 @@ export const SEARCH_ENTRIES = [
   // ── Payroll
   { id: "payroll.month",       page: "payroll", label: "Month selector",             keywords: ["previous month", "next month", "change month", "pick month"], roles: ADMIN },
   { id: "payroll.finalize",    page: "payroll", label: "Finalize Month",             keywords: ["close month", "lock month", "month end", "freeze", "snapshot", "end of month"], roles: ADMIN },
+  { id: "payroll.test-finalize", page: "payroll", label: "Test finalize",          keywords: ["dry run", "check month", "preview finalize", "try finalize"], roles: ADMIN },
   { id: "payroll.flatfee",     page: "payroll", label: "Admin flat fee",             keywords: ["admin fee", "studio cut", "deducted first", "per student fee"], roles: ADMIN },
   { id: "payroll.stats",       page: "payroll", label: "Payroll totals",             keywords: ["teacher payouts", "admin revenue", "total collected", "deposits held", "summary"], roles: ADMIN },
   { id: "payroll.deferrals",   page: "payroll", label: "Fee deferrals overview",     keywords: ["deferred to", "deferred from", "carried over", "postponed payout"], roles: ADMIN },

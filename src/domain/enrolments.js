@@ -17,6 +17,40 @@ export function roomSupportsInstrument(room, instrument) {
 
 // ─── Schedule ─────────────────────────────────────────────────────────────────
 
+/**
+ * The weekly slot in force on `date`. `scheduleHistory` [{from "YYYY-MM-DD", dayOfWeek, startTime, roomId}]
+ * (oldest first) dates changes of day / start time / room; the lesson length always comes from `schedule`.
+ * No history -> `schedule` applies on every date.
+ */
+export function scheduleOn(e, date) {
+  const h = e?.scheduleHistory;
+  if (!h?.length || !e.schedule) return e?.schedule;
+  let cur = h[0];
+  for (const x of h) if (x.from <= date) cur = x;
+  return withEndTime({ ...e.schedule, dayOfWeek: cur.dayOfWeek, startTime: cur.startTime, roomId: cur.roomId });
+}
+
+/**
+ * Patch that moves a class to `next` ({dayOfWeek, startTime, roomId, duration}) from the date `effectiveFrom`
+ * ("YYYY-MM-DD", may be a future day). Earlier dates keep the old slot. Length changes apply straight away.
+ */
+export function buildSchedulePatch(e, next, effectiveFrom, { finalizedMonths = [] } = {}) {
+  const cur = e.schedule;
+  const sched = withEndTime({ ...next, dayOfWeek: Number(next.dayOfWeek) });
+  const same = sched.dayOfWeek === cur.dayOfWeek && sched.startTime === cur.startTime && sched.roomId === cur.roomId;
+  if (same) return sched.duration === cur.duration ? {} : { schedule: sched };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom ?? "")) throw new Error("Choose the date the new class time starts.");
+  if (e.startDate && effectiveFrom < e.startDate) throw new Error("The new class time can't start before the student's start date.");
+  if (e.endDate && effectiveFrom > e.endDate) throw new Error("The new class time can't start after the last lesson date.");
+  const ym = ymOfDate(effectiveFrom);
+  if (finalizedMonths.some(m => m >= ym)) throw new Error(`${ym} or a later month is already finalized. A sysadmin can revise it from Archive.`);
+  const base = e.scheduleHistory?.length ? e.scheduleHistory : [{ from: "0000-00-00", dayOfWeek: cur.dayOfWeek, startTime: cur.startTime, roomId: cur.roomId }];
+  return {
+    schedule: sched,
+    scheduleHistory: [...base.filter(x => x.from < effectiveFrom), { from: effectiveFrom, dayOfWeek: sched.dayOfWeek, startTime: sched.startTime, roomId: sched.roomId }],
+  };
+}
+
 /** Is the enrolment's weekly class running on this calendar date? */
 export function isEnrolmentActiveOn(e, date) {
   if (!e?.schedule) return false;
@@ -55,7 +89,7 @@ export function getCancellation(e, date, cal = NO_CALENDAR) {
 /** Would `date` be this enrolment's 5th lesson of the month (ignoring any "run" override)? */
 export function isFifthLesson(e, date, cal = NO_CALENDAR) {
   let n = 0;
-  for (const d of weekdayDatesInMonth(date.slice(0, 7), e.schedule.dayOfWeek)) {
+  for (const d of lessonDatesInMonth(date.slice(0, 7), e)) {
     if (!isEnrolmentActiveOn(e, d) || getHolidayName(d, cal)) continue;
     n++;
     if (d === date) return n >= 5;
@@ -63,11 +97,13 @@ export function isFifthLesson(e, date, cal = NO_CALENDAR) {
   return false;
 }
 
-function weekdayDatesInMonth(ym, dow) {
+// Every date in the month that falls on the enrolment's weekday for that date (the weekday can change over time).
+function lessonDatesInMonth(ym, e) {
   const [y, m] = ym.split("-").map(Number);
   const out = [];
   for (let d = new Date(y, m - 1, 1); d.getMonth() === m - 1; d.setDate(d.getDate() + 1)) {
-    if (d.getDay() === dow) out.push(`${ym}-${String(d.getDate()).padStart(2, "0")}`);
+    const s = `${ym}-${String(d.getDate()).padStart(2, "0")}`;
+    if (d.getDay() === scheduleOn(e, s)?.dayOfWeek) out.push(s);
   }
   return out;
 }
@@ -76,7 +112,7 @@ function weekdayDatesInMonth(ym, dow) {
 export function getFifthWeekEnrolments(date, enrolments, cal = NO_CALENDAR) {
   const dow = new Date(date + "T00:00").getDay();
   return enrolments.filter(e =>
-    e.schedule?.dayOfWeek === dow && isEnrolmentActiveOn(e, date) && !getHolidayName(date, cal) && isFifthLesson(e, date, cal));
+    scheduleOn(e, date)?.dayOfWeek === dow && isEnrolmentActiveOn(e, date) && !getHolidayName(date, cal) && isFifthLesson(e, date, cal));
 }
 
 /**
@@ -87,19 +123,22 @@ export function getFifthWeekEnrolments(date, enrolments, cal = NO_CALENDAR) {
 export function getSessionsForDate(date, enrolments, cal = NO_CALENDAR) {
   const dow = new Date(date + "T00:00").getDay();
   return enrolments
-    .filter(e => e.schedule?.dayOfWeek === dow && isEnrolmentActiveOn(e, date) && !getCancellation(e, date, cal))
-    .map(e => ({
-      id:           `recurring_${e.id}_${date}`,
-      enrolmentId:  e.id,
-      studentId:    e.studentId,
-      teacherId:    e.teacherId,
-      roomId:       e.schedule.roomId,
-      instrument:   e.instrument,
-      date,
-      startTime:    e.schedule.startTime,
-      endTime:      e.schedule.endTime,
-      isRecurring:  true,
-    }));
+    .filter(e => scheduleOn(e, date)?.dayOfWeek === dow && isEnrolmentActiveOn(e, date) && !getCancellation(e, date, cal))
+    .map(e => {
+      const sc = scheduleOn(e, date);
+      return {
+        id:           `recurring_${e.id}_${date}`,
+        enrolmentId:  e.id,
+        studentId:    e.studentId,
+        teacherId:    e.teacherId,
+        roomId:       sc.roomId,
+        instrument:   e.instrument,
+        date,
+        startTime:    sc.startTime,
+        endTime:      sc.endTime,
+        isRecurring:  true,
+      };
+    });
 }
 
 export function getMergedSessionsForDate(date, enrolments, attendance, cal = NO_CALENDAR) {
@@ -112,12 +151,13 @@ export function getMergedSessionsForDate(date, enrolments, attendance, cal = NO_
 export function getRecurringDates(e, year, cal = NO_CALENDAR) {
   if (!e?.schedule) return [];
   const dates = [];
+  const moves = !!e.scheduleHistory?.length; // weekday changes over time: test every day instead of stepping by 7
   const d = new Date(year, 0, 1);
-  while (d.getDay() !== e.schedule.dayOfWeek) d.setDate(d.getDate() + 1);
+  if (!moves) while (d.getDay() !== e.schedule.dayOfWeek) d.setDate(d.getDate() + 1);
   while (d.getFullYear() === year) {
     const s = `${year}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-    if (isEnrolmentActiveOn(e, s) && !getCancellation(e, s, cal)) dates.push(s);
-    d.setDate(d.getDate() + 7);
+    if ((!moves || d.getDay() === scheduleOn(e, s).dayOfWeek) && isEnrolmentActiveOn(e, s) && !getCancellation(e, s, cal)) dates.push(s);
+    d.setDate(d.getDate() + (moves ? 1 : 7));
   }
   return dates;
 }

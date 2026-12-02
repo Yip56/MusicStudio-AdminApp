@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { toSnapshotRow, reviseRow, summariseMonth, diffSnapshotRows, affectedMonths, deferralChanges, totalsForRows } from "./months.js";
+import { toSnapshotRow, reviseRow, summariseMonth, diffSnapshotRows, affectedMonths, deferralChanges, totalsForRows, checkFinalize } from "./months.js";
 import { buildEnrolmentRow } from "./payroll.js";
 import { getInstruments, canDeleteInstrument, findUnavailableInstrumentRefs, INSTRUMENT_IN_USE_MESSAGE } from "./instruments.js";
 import { buildAuditEntry, diffFields } from "./audit.js";
@@ -105,5 +105,22 @@ describe("activity log entries", () => {
     expect(e).toMatchObject({ actorUid: "u", actorName: "Ann", actorRole: "admin", changes: [], entity: null });
     expect(Object.values(e)).not.toContain(undefined);
     expect(() => buildAuditEntry({ type: "nope", action: "x", summary: "y" })).toThrow();
+  });
+});
+
+describe("checkFinalize (test finalize)", () => {
+  const row = o => ({ eid: "e1", studentName: "A", teacherName: "T", teacherId: "t1", instrument: "Piano", fee: 100, discountAmount: 0,
+    commissionPct: 60, flatFeeCap: 0, scheduled: 4, attended: 4, attendanceBased: false, collected: true, covered: false,
+    deferredFromMonths: [], deferredGrossExtra: 0, depositApplied: 0, gross: 100, teacherCut: 60, adminCut: 40, ...o });
+  it("passes a consistent month", () => {
+    const rows = [row()];
+    expect(checkFinalize(rows, totalsForRows(rows))).toEqual([]);
+  });
+  it("flags tampered figures and uncollected income", () => {
+    const rows = [row({ teacherCut: 90 }), row({ eid: "e2", collected: false })];
+    const texts = checkFinalize(rows, totalsForRows(rows)).map(i => i.text).join("|");
+    expect(texts).toMatch(/does not add up/);
+    expect(texts).toMatch(/fresh recalculation/);
+    expect(texts).toMatch(/not collected/);
   });
 });

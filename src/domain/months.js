@@ -95,6 +95,38 @@ export function summariseMonth(rows) {
   };
 }
 
+/**
+ * Dry-run checks on what "Finalize Month" would save. Pure: touches nothing.
+ * Returns [{ level: "error" | "warn", text }]; an empty list means every check passed.
+ */
+export function checkFinalize(rows, totals) {
+  const out = [];
+  const bad = (level, text) => out.push({ level, text });
+  const who = r => `${r.studentName || r.studentId} — ${r.instrument ?? "no instrument"}`;
+  const close = (a, b) => Math.abs(a - b) <= 0.01;
+
+  for (const r of rows) {
+    const nums = [r.fee, r.discountAmount, r.gross, r.teacherCut, r.adminCut];
+    if (nums.some(n => !Number.isFinite(n))) { bad("error", `${who(r)}: an amount is not a number`); continue; }
+    if (nums.some(n => n < 0)) bad("error", `${who(r)}: a negative amount`);
+    if (r.covered) continue;
+    if (!r.teacherName) bad("warn", `${who(r)}: no teacher on the record`);
+    if (r.discountAmount > r.fee) bad("error", `${who(r)}: discount is larger than the fee`);
+    if (!close(r.teacherCut + r.adminCut, r.gross)) bad("error", `${who(r)}: teacher + admin does not add up to the gross`);
+    // the stored figures must match a fresh calculation from the row's own inputs
+    const again = recalcSnapshotRow(r);
+    if (!close(again.gross, r.gross) || !close(again.teacherCut, r.teacherCut)) bad("error", `${who(r)}: figures differ from a fresh recalculation`);
+    if (!r.collected && !r.deferredFromMonths?.length && r.gross > 0) bad("error", `${who(r)}: counted as income but not collected`);
+    if (r.deferredToMonth && (r.teacherCut > 0 || r.adminCut > 0)) bad("warn", `${who(r)}: deferred to ${r.deferredToMonth} but still has a payout this month`);
+  }
+
+  const sum = k => rows.reduce((t, r) => t + (r.covered ? 0 : r[k] || 0), 0);
+  if (!close(sum("gross"), totals.gross)) bad("warn", `Row gross (${num(sum("gross"))}) differs from the month total (${totals.gross}) — normal only when payouts are deferred`);
+  if (!close(totals.teacher + totals.admin, totals.gross)) bad("warn", "Teacher + admin totals differ from the gross total — normal only when payouts are deferred");
+  if (JSON.stringify(rows).length > 800_000) bad("error", "The month is too large to store as one record");
+  return out;
+}
+
 const TRACKED = ["collected", "fee", "discountAmount", "commissionPct", "deferredToMonth", "gross", "teacherCut", "adminCut"];
 
 /** Field-level differences between two row lists (matched by enrolment id). */

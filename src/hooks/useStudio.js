@@ -137,10 +137,10 @@ export function useStudio({ enabled, actor, fees, contemporaryFees }) {
     const who = `${nameOf(prev.studentId)} (${prev.instrument ?? "no instrument"})`;
     const entity = { kind: "enrolment", id: prev.id };
     const groups = [
-      ["fee", ["feeOverride"], "Fee override"],
+      ["fee", ["feeOverride", "rateHistory"], "Fee / grade history"],
       ["term", ["termChanges"], "Billing term"],
       ["commission", ["commissionPct"], "Commission rate"],
-      ["enrolment", ["grade", "syllabus", "teacherId", "attendanceBased", "schedule", "instrument", "status", "endDate"], "Enrolment"],
+      ["enrolment", ["grade", "syllabus", "teacherId", "attendanceBased", "schedule", "instrument", "status", "startDate", "endDate"], "Enrolment"],
     ];
     for (const [type, keys, label] of groups) {
       const changes = diffFields(prev, next, keys.filter(k => k in patch));
@@ -230,6 +230,28 @@ export function useStudio({ enabled, actor, fees, contemporaryFees }) {
       await batch.commit();
     }
     await log({ type: "student", action: "delete", summary: `Deleted student ${name}, ${mine.length} enrolment(s) and ${refs.length - mine.length - 1} related record(s)`, entity: { kind: "student", id } });
+  }
+
+  // Deletes ONE instrument (enrolment) with its deposit, attendance, make-ups and one-off bookings.
+  // The student and their other instruments are kept; if it was their only enrolment, the student goes too.
+  async function removeEnrolment(id) {
+    const e = enrolments.items.find(x => x.id === id);
+    if (!e) return;
+    if (!enrolments.items.some(x => x.studentId === e.studentId && x.id !== id)) return removeStudent(e.studentId);
+    const deferralDocs = (await getDocs(collection(db, "class_deferrals"))).docs.filter(d => d.data().enrolmentId === id);
+    const refs = [
+      doc(db, "enrolments", id),
+      ...deposits.items.filter(d => d.id === id).map(d => doc(db, "deposits", d.id)),
+      ...attendance.items.filter(a => a.enrolmentId === id).map(a => doc(db, "attendance", a.id)),
+      ...oneOffs.items.filter(s => s.enrolmentId === id).map(s => doc(db, "one_off_sessions", s.id)),
+      ...deferralDocs.map(d => d.ref),
+    ];
+    for (let i = 0; i < refs.length; i += 400) {
+      const batch = writeBatch(db);
+      refs.slice(i, i + 400).forEach(r => batch.delete(r));
+      await batch.commit();
+    }
+    await log({ type: "enrolment", action: "delete", summary: `Deleted ${e.instrument ?? "instrument"} enrolment of ${nameOf(e.studentId)} and ${refs.length - 1} related record(s)`, entity: { kind: "enrolment", id } });
   }
 
   // ── deposits ────────────────────────────────────────────────────────────────
@@ -574,7 +596,7 @@ export function useStudio({ enabled, actor, fees, contemporaryFees }) {
     loaded: [students, enrolments, teachers, rooms].every(c => c.loaded),
     log,
     actions: {
-      registerStudent, addEnrolment, saveStudent, updateEnrolment, stopEnrolment, applyDepositNow, removeStudent,
+      registerStudent, addEnrolment, saveStudent, updateEnrolment, stopEnrolment, applyDepositNow, removeStudent, removeEnrolment,
       collectDepositFor, editDepositFor, forfeitDepositFor, backfillDeposit,
       saveTeacher, removeTeacher, saveRoom, removeRoom, saveProduct, removeProduct, importProducts,
       setDayOverride, clearDayOverride, runFifthLessons, clearFifthLesson,

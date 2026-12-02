@@ -74,6 +74,14 @@ export function Stat({ label, value, sub, color, icon = "◈", T, spot }) {
   );
 }
 
+// Backdrop click that only counts when the press also began on the backdrop, so dragging a text
+// selection out of a dialog doesn't close it. Spread onto the backdrop: {...scrimClick(close)}
+let downOnScrim = false;
+export const scrimClick = fn => ({
+  onMouseDown: e => { downOnScrim = e.target === e.currentTarget; },
+  onClick: e => { if (downOnScrim && e.target === e.currentTarget) fn?.(); },
+});
+
 // ─── Input ────────────────────────────────────────────────────────────────────
 export function Inp({ label, T, style: extraStyle = {}, ...p }) {
   const [focused, setFocused] = useState(false);
@@ -91,6 +99,7 @@ export function Inp({ label, T, style: extraStyle = {}, ...p }) {
         }}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
+        onWheel={p.type === "number" ? e => e.currentTarget.blur() : undefined} // scrolling must not change the value
         {...p}
       />
     </label>
@@ -144,6 +153,21 @@ export function Btn({ children, variant = "primary", style = {}, T, ...p }) {
 const project = (v, rate = 0.99) => (v / 1000) * rate / (1 - rate);          // v in px/s → px
 const rubber = (o, dim = 160, c = 0.55) => (o * dim * c) / (dim + c * Math.abs(o));
 
+// The one look for every filter / segment button in the app (pill; optional count)
+export function FilterChip({ label, active, count, onClick, T, style = {}, ...p }) {
+  return (
+    <button type="button" onClick={onClick} aria-pressed={!!active} {...p} style={{
+      flexShrink: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6,
+      padding: "6px 12px", borderRadius: 99, fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit",
+      border: `0.6px solid ${active ? T.accent : T.border2}`, background: active ? T.accent + "22" : T.panel, color: active ? T.accent : T.muted,
+      transition: "background-color 0.15s, color 0.15s, border-color 0.15s", ...style,
+    }}>
+      {label}
+      {count != null && <span style={{ fontSize: 10, fontWeight: 700, minWidth: 16, height: 16, padding: "0 4px", borderRadius: 99, display: "inline-flex", alignItems: "center", justifyContent: "center", background: active ? T.accent + "33" : T.border2, color: active ? T.accent : T.muted }}>{count}</span>}
+    </button>
+  );
+}
+
 export function Sheet({ title, onClose, children, T, dismissOnScrim = true, spot }) {
   const [shown, setShown] = useState(false);
   const [dy, setDy] = useState(0);
@@ -194,7 +218,7 @@ export function Sheet({ title, onClose, children, T, dismissOnScrim = true, spot
   const ease = "cubic-bezier(0.2, 0.9, 0.25, 1)";
   return (
     <div style={{ position: "fixed", inset: 0, zIndex: 200 }}>
-      <div onClick={dismissOnScrim ? dismiss : undefined} style={{
+      <div {...(dismissOnScrim ? scrimClick(dismiss) : {})} style={{
         position: "absolute", inset: 0, background: "rgba(0,0,0,0.55)",
         opacity: shown ? Math.max(0, 1 - dy / h) : 0, transition: dragging ? "none" : "opacity 0.25s ease-out",
       }} />
@@ -257,7 +281,7 @@ export function Modal({ title, onClose, children, T, width = 460, spot }) {
     <div className="sos-fade" style={{
       position: "fixed", inset: 0, background: "rgba(0,0,0,0.8)",
       display: "flex", alignItems: "center", justifyContent: "center", zIndex: 200
-    }} onClick={onClose}>
+    }} {...scrimClick(onClose)}>
       <div className="sos-pop" data-search={spot} role="dialog" aria-modal="true" aria-label={title} onClick={e => e.stopPropagation()} style={{
         background: T.panel, border: `0.6px solid ${T.border2}`,
         borderRadius: 12, padding: 28, width, maxWidth: "94vw", maxHeight: "88vh", overflowY: "auto",

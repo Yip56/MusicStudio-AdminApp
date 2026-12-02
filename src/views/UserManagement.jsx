@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { collection, onSnapshot, doc, updateDoc, deleteDoc, setDoc, addDoc, serverTimestamp } from "firebase/firestore";
 import { db } from "../firebase.js";
-import { Avatar, Badge, Card, Inp, Sel, Btn, Modal, Stat, SectionTitle, THead, Checkbox, ShakeBox } from "../components/UI.jsx";
+import { Avatar, Badge, Card, Inp, Sel, Btn, Modal, Stat, SectionTitle, THead, Checkbox, ShakeBox, FilterChip } from "../components/UI.jsx";
 import { useShakeError } from "../hooks/useShakeError.js";
 
 const ROLE_COLOR = {
@@ -460,27 +460,7 @@ export default function UserManagement({ teachers, enrolments, students, instrum
       {/* ── Filter bar ──────────────────────────────────────────────────────── */}
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
         <div style={{ display: "flex", gap: 5, flexWrap: "wrap", flex: 1 }}>
-          {FILTERS.map(f => {
-            const active = roleFilter === f.key;
-            return (
-              <button key={f.key} onClick={() => setRoleFilter(f.key)} style={{
-                padding: "5px 12px", borderRadius: 7, border: "none", cursor: "pointer",
-                fontFamily: "inherit", fontSize: 12, fontWeight: 600,
-                background: active ? T.accent + "22" : T.dim,
-                color: active ? T.accent : T.muted,
-                outline: active ? `1px solid ${T.accent}55` : "none",
-                display: "inline-flex", alignItems: "center", gap: 5,
-              }}>
-                {f.label}
-                <span style={{
-                  fontSize: 10, fontWeight: 700, minWidth: 16, height: 16,
-                  background: active ? T.accent + "33" : T.border2,
-                  color: active ? T.accent : T.muted,
-                  borderRadius: 99, display: "inline-flex", alignItems: "center", justifyContent: "center", padding: "0 4px",
-                }}>{f.count}</span>
-              </button>
-            );
-          })}
+          {FILTERS.map(f => <FilterChip key={f.key} T={T} label={f.label} count={f.count} active={roleFilter === f.key} onClick={() => setRoleFilter(f.key)} />)}
         </div>
         <div style={{ position: "relative", width: isMobile ? "100%" : "auto" }}>
           <span style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", fontSize: 13, pointerEvents: "none", color: T.muted }}>🔍</span>

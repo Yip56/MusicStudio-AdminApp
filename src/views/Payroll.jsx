@@ -2,7 +2,7 @@ import { useState, useMemo, useRef, useEffect } from "react";
 import { Avatar, Badge, Card, Stat, Inp, Btn, Modal, SectionTitle, Checkbox, ShakeBox } from "../components/UI.jsx";
 import { useShakeError } from "../hooks/useShakeError.js";
 import { buildMonthRows, buildCollectionSnapshot } from "../domain/payroll.js";
-import { toSnapshotRow, totalsForRows, summariseMonth, snapshotRowToDisplay } from "../domain/months.js";
+import { toSnapshotRow, totalsForRows, summariseMonth, snapshotRowToDisplay, checkFinalize } from "../domain/months.js";
 import { calcDiscountAmount, isDiscountActiveFor, TERM_LABEL } from "../domain/billing.js";
 import { summariseDeposits } from "../domain/deposits.js";
 import { addMonths, ymKey, formatYM, formatYMLong } from "../domain/time.js";
@@ -26,6 +26,7 @@ export default function Payroll({
   const [discNote,    setDiscNote]    = useState("");
   const [finalizeOpen, setFinalizeOpen] = useState(false);
   const [finalizeAck,  setFinalizeAck]  = useState(false);
+  const [testReport,   setTestReport]   = useState(null);   // dry-run result; nothing is saved
   const [drag, setDrag] = useState(null);                  // click-drag over Collection ticks: { target, ids:Set }
   const dragRef = useRef(null);
   const pendingLogs = useRef({});                         // eid → timer: collect/un-collect log entries waiting out the 3 s grace
@@ -248,6 +249,16 @@ export default function Payroll({
 
   // ── finalize ───────────────────────────────────────────────────────────────
   const liveSummary = useMemo(() => (finalized ? null : summariseMonth(rows.map(r => toSnapshotRow(r)))), [finalized, rows]);
+
+  // Builds exactly what Finalize would save, checks it, and shows the result — writes nothing
+  function testFinalize() {
+    const snapRows = rows.map(r => toSnapshotRow(r, {
+      studentName: studentName(r.enrolment.studentId),
+      teacherName: teachers.find(t => t.id === r.teacherId)?.name ?? "",
+    }));
+    const totals = totalsForRows(snapRows);
+    setTestReport({ issues: checkFinalize(snapRows, totals), summary: summariseMonth(snapRows), count: snapRows.length });
+  }
 
   function doFinalize() {
     return run(async () => {
@@ -499,6 +510,29 @@ export default function Payroll({
     </Modal>
   );
 
+  const testModal = testReport && (
+    <Modal T={T} title={`Test finalize — ${monthName}`} width={500} onClose={() => setTestReport(null)}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <div style={{ fontSize: 12, color: T.textSub, lineHeight: 1.7 }}>
+          A dry run of Finalize Month: it builds the same record and checks it. <strong style={{ color: T.text }}>Nothing was saved or locked.</strong>
+        </div>
+        <div style={{ fontSize: 13, color: T.text }}>
+          {testReport.count} row(s) · {testReport.summary.collected} of {testReport.summary.total} collected · gross {rm(testReport.summary.gross)} · teachers {rm(testReport.summary.teacher)} · admin {rm(testReport.summary.admin)}
+        </div>
+        {testReport.issues.length === 0
+          ? <div style={{ ...errBox, color: "#14CA74", background: "rgba(20,202,116,0.08)", border: "0.6px solid rgba(20,202,116,0.35)" }}>All checks passed. Finalize should work.</div>
+          : <div style={{ display: "flex", flexDirection: "column", gap: 5, maxHeight: 240, overflowY: "auto" }}>
+              {testReport.issues.map((i, n) => (
+                <div key={n} style={{ ...errBox, ...(i.level === "warn" ? { color: MONEY.amber, background: "rgba(253,181,42,0.08)", border: "0.6px solid rgba(253,181,42,0.4)" } : {}) }}>
+                  <strong>{i.level === "error" ? "Problem" : "Check"}:</strong> {i.text}
+                </div>
+              ))}
+            </div>}
+        <div style={{ display: "flex", justifyContent: "flex-end" }}><Btn T={T} variant="ghost" onClick={() => setTestReport(null)}>Close</Btn></div>
+      </div>
+    </Modal>
+  );
+
   const finalizeModal = finalizeOpen && liveSummary && (
     <Modal T={T} title={`Finalize ${monthName}`} width={500} onClose={() => { setFinalizeOpen(false); setFinalizeAck(false); }}>
       <div style={{ display: "flex", flexDirection: "column", gap: 13 }}>
@@ -567,6 +601,7 @@ export default function Payroll({
   const headerRight = (
     <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
       {monthNav}
+      {isElevated && !finalized && <Btn T={T} variant="ghost" data-search="payroll.test-finalize" onClick={testFinalize} style={{ marginLeft: 6 }}>Test finalize</Btn>}
       {isElevated && !finalized && <Btn T={T} data-search="payroll.finalize" onClick={() => { setError(null); setFinalizeAck(false); setFinalizeOpen(true); }} style={{ marginLeft: 6 }}>Finalize Month</Btn>}
     </div>
   );
@@ -714,7 +749,7 @@ export default function Payroll({
             </div>
           </Card>
         ))}
-        {teacherDetailModal}{teacherForm}{discountModal}{finalizeModal}
+        {teacherDetailModal}{teacherForm}{discountModal}{finalizeModal}{testModal}
       </div>
     );
   }
@@ -741,7 +776,7 @@ export default function Payroll({
         </Card>
       ))}
 
-      {teacherDetailModal}{teacherForm}{discountModal}{finalizeModal}
+      {teacherDetailModal}{teacherForm}{discountModal}{finalizeModal}{testModal}
     </div>
   );
 }

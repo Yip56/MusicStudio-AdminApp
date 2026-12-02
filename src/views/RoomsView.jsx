@@ -1,5 +1,5 @@
 import { useState, useMemo } from "react";
-import { Card, Btn, Badge, Modal, Inp, Sel, SectionTitle, ShakeBox } from "../components/UI.jsx";
+import { Card, Btn, FilterChip, Badge, Modal, Inp, Sel, SectionTitle, ShakeBox } from "../components/UI.jsx";
 import { useShakeError } from "../hooks/useShakeError.js";
 import { TODAY, ROOM_COLORS, STATUS_META } from "../data/seed.js";
 import { getMergedSessionsForDate } from "../domain/enrolments.js";
@@ -190,11 +190,7 @@ export default function RoomsView({ rooms, enrolments, students, teachers, atten
         {/* Filter tabs */}
         <div data-search="rooms.filter" style={{ display: "flex", gap: 6, marginBottom: 12 }}>
           {["all","free","occupied"].map(f => (
-            <Btn key={f} T={T} variant={filter === f ? "active" : "ghost"}
-              style={{ flex: 1, padding: "7px 0", fontSize: 12 }}
-              onClick={() => setFilter(f)}>
-              {f.charAt(0).toUpperCase() + f.slice(1)}
-            </Btn>
+            <FilterChip key={f} T={T} label={f.charAt(0).toUpperCase() + f.slice(1)} active={filter === f} onClick={() => setFilter(f)} style={{ flex: 1 }} />
           ))}
         </div>
 
@@ -257,11 +253,7 @@ export default function RoomsView({ rooms, enrolments, students, teachers, atten
         <h2 style={{ fontSize: 24, fontWeight: 700, color: T.text, fontFamily: "'Red Hat Display', 'Plus Jakarta Sans', sans-serif" }}>Rooms</h2>
         <div data-search="rooms.filter" style={{ display: "flex", gap: 7, alignItems: "center" }}>
           {["all","free","occupied"].map(f => (
-            <Btn key={f} T={T} variant={filter === f ? "active" : "ghost"}
-              style={{ padding: "6px 13px", fontSize: 12 }}
-              onClick={() => setFilter(f)}>
-              {f.charAt(0).toUpperCase() + f.slice(1)}
-            </Btn>
+            <FilterChip key={f} T={T} label={f.charAt(0).toUpperCase() + f.slice(1)} active={filter === f} onClick={() => setFilter(f)} />
           ))}
           <Btn T={T} data-search="rooms.add" onClick={openAdd} style={{ marginLeft: 6, background: "#CB3CFF", color: "#fff", borderRadius: 4, padding: "8px 16px", fontSize: 12, fontWeight: 500, border: "none" }}>+ Add Room</Btn>
         </div>

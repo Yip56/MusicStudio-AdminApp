@@ -1,17 +1,29 @@
 import { useState, useMemo } from "react";
-import { Inp, Sel, Btn, Checkbox, SectionTitle, ShakeBox } from "./UI.jsx";
-import { DAYS_OF_WEEK, HOURS, SYLLABI, TODAY } from "../data/seed.js";
+import TimeSelect from "./TimeSelect.jsx";
+import { Inp, Sel, Btn, Checkbox, ShakeBox, Modal } from "./UI.jsx";
+import { DAYS_OF_WEEK, SYLLABI, TODAY } from "../data/seed.js";
 import {
   DURATIONS, gradesFor, roomSupportsInstrument, findScheduleConflicts, describeConflict,
-  withEndTime, needsCollectedFeeWarning,
+  withEndTime, needsCollectedFeeWarning, buildSchedulePatch,
 } from "../domain/enrolments.js";
-import { BILLING_TERMS, TERM_LABEL, buildBillingPatch } from "../domain/billing.js";
-import { addMonths, ymOfDate, formatYMLong } from "../domain/time.js";
+import { BILLING_TERMS, TERM_LABEL, buildBillingPatch, buildRatePatch, ratesForMonth } from "../domain/billing.js";
+import { addMonths, monthsBetween, ymOfDate, formatYMLong } from "../domain/time.js";
 
 const warnBox = (T, color = "#FDB52A") => ({
   fontSize: 12, color, background: color + "14", border: `0.6px solid ${color}55`,
   borderRadius: 6, padding: "8px 11px", lineHeight: 1.6,
 });
+
+// Module-level: a component defined inside EnrolmentForm is a new type each render, remounting the inputs and dropping focus.
+const Step = ({ T, n, title, children }) => (
+  <div style={{ background: T.panel2, border: `0.6px solid ${T.border2}`, borderRadius: 10, padding: 14 }}>
+    <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
+      <span style={{ width: 20, height: 20, borderRadius: 10, background: T.accent + "22", color: T.accent, fontSize: 11, fontWeight: 700, display: "grid", placeItems: "center" }}>{n}</span>
+      <span style={{ fontSize: 13, fontWeight: 700, color: T.text }}>{title}</span>
+    </div>
+    <div style={{ display: "flex", flexDirection: "column", gap: 11 }}>{children}</div>
+  </div>
+);
 
 /**
  * One form for all three enrolment flows:
@@ -24,7 +36,7 @@ const warnBox = (T, color = "#FDB52A") => ({
  */
 export default function EnrolmentForm({
   T, mode, student, enrolment, enrolments, students, teachers, rooms, instruments, tables,
-  deposit, feeCollectedThisPeriod = false, actions, onDone, onCancel, setDirty,
+  deposit, feeCollectedThisPeriod = false, finalizedMonths = [], actions, onDone, onCancel, setDirty,
 }) {
   const editing = mode === "edit";
   const startYM = ymOfDate(enrolment?.startDate ?? TODAY);
@@ -33,15 +45,17 @@ export default function EnrolmentForm({
   const [name,  setName]  = useState(student?.name ?? "");
   const [phone, setPhone] = useState(student?.phone ?? "");
   const [f, setF] = useState(() => editing ? {
+    startDate: enrolment.startDate ?? TODAY,
     instrument: enrolment.instrument ?? "", syllabus: enrolment.syllabus, grade: enrolment.grade,
     teacherId: enrolment.teacherId, attendanceBased: !!enrolment.attendanceBased, schedule: { ...enrolment.schedule },
-    billingTerm: enrolment.billingTerm ?? "monthly", commissionPct: enrolment.commissionPct ?? "",
-    feeAmount: enrolment.feeOverride?.amount ?? "", feeEffectiveFrom: enrolment.feeOverride?.effectiveFrom ?? addMonths(curYM, feeCollectedThisPeriod ? 1 : 0),
-    termEffectiveFrom: addMonths(curYM, 1),
+    billingTerm: enrolment.billingTerm ?? "monthly",
+    ...(r => ({ syllabus: r.syllabus, grade: r.grade, feeAmount: r.fee ?? "", commissionPct: r.commissionPct ?? "" }))(ratesForMonth(enrolment, "9999-99")),
+    effectiveFrom: curYM, onlyThisMonth: false, termEffectiveFrom: addMonths(curYM, 1), scheduleEffectiveFrom: TODAY,
   } : {
+    startDate: TODAY,
     instrument: instruments[0] ?? "", syllabus: "classical", grade: "Beginner", teacherId: "", attendanceBased: false,
     schedule: { dayOfWeek: 6, startTime: "09:00", duration: "60", roomId: "" },
-    billingTerm: "monthly", commissionPct: "", feeAmount: "", feeEffectiveFrom: curYM, termEffectiveFrom: curYM,
+    billingTerm: "monthly", commissionPct: "", feeAmount: "", effectiveFrom: curYM, onlyThisMonth: false, termEffectiveFrom: curYM,
   });
   const [depositInput,  setDepositInput]  = useState("");
   // Editing a registered student: the deposit amount can be changed while it is pending or held
@@ -54,6 +68,8 @@ export default function EnrolmentForm({
   const fail = msg => { if (error) setErrShake(n => n + 1); setError(msg); };
   const [busy,          setBusy]          = useState(false);
 
+  const [confirmDates, setConfirmDates] = useState(false); // "takes effect from" modal, shown after Save Changes
+
   const set = (k, v) => { setDirty?.(true); setF(p => ({ ...p, [k]: v })); };
   const setSched = (k, v) => { setDirty?.(true); setF(p => ({ ...p, schedule: { ...p.schedule, [k]: v } })); };
 
@@ -65,7 +81,7 @@ export default function EnrolmentForm({
   const candidate = {
     ...(enrolment ?? {}), studentId: student?.id ?? enrolment?.studentId ?? "__new__",
     instrument: f.instrument, syllabus: f.syllabus, grade: f.grade, teacherId: f.teacherId,
-    attendanceBased: f.attendanceBased, schedule, startDate: enrolment?.startDate ?? TODAY,
+    attendanceBased: f.attendanceBased, schedule, startDate: f.startDate || TODAY,
   };
 
   const conflicts = useMemo(
@@ -76,27 +92,50 @@ export default function EnrolmentForm({
 
   const depositValue = depositInput;
 
-  const gradeWarn = editing && needsCollectedFeeWarning(
+  const gradeWarn = editing && f.effectiveFrom <= curYM && needsCollectedFeeWarning(
     enrolment, { ...enrolment, grade: f.grade, syllabus: f.syllabus, schedule }, feeCollectedThisPeriod,
   );
 
   const monthOpts = Array.from({ length: 13 }, (_, i) => { const ym = addMonths(curYM, i); return { ym, label: formatYMLong(ym) }; });
+  // Rate changes may start in any month from the enrolment's first (max 3 years back) to a year ahead
+  const firstYM = startYM > addMonths(curYM, -36) ? startYM : addMonths(curYM, -36);
+  const rateMonthOpts = Array.from({ length: monthsBetween(firstYM, curYM) + 13 }, (_, i) => addMonths(firstYM, i))
+    .map(ym => ({ ym, label: formatYMLong(ym), locked: finalizedMonths.includes(ym) }));
+
+  const rateChanged = editing && (() => {
+    const l = ratesForMonth(enrolment, "9999-99");
+    return f.syllabus !== l.syllabus || f.grade !== l.grade || (f.feeAmount === "" ? null : Number(f.feeAmount)) !== l.fee
+      || (f.commissionPct === "" ? null : Number(f.commissionPct)) !== l.commissionPct;
+  })();
+  const slotChanged = editing && (Number(f.schedule.dayOfWeek) !== enrolment.schedule.dayOfWeek
+    || f.schedule.startTime !== enrolment.schedule.startTime || f.schedule.roomId !== enrolment.schedule.roomId);
+  const termChanged = editing && f.billingTerm !== (enrolment.billingTerm ?? "monthly");
 
   async function submit() {
     setError(null);
     if (!editing && mode === "register" && !name.trim()) { fail("Student name is required."); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(f.startDate)) { fail("Choose a start date."); return; }
+    if (editing && enrolment.endDate && f.startDate > enrolment.endDate) { fail("The start date can't be after the last lesson date."); return; }
     if (gradeWarn && !ack) { fail("Tick the box to confirm you understand the fee was already collected."); return; }
     setBusy(true);
     try {
       if (editing) {
         const patch = {
-          instrument: f.instrument || null, syllabus: f.syllabus, grade: f.grade, teacherId: f.teacherId,
-          attendanceBased: f.attendanceBased, schedule,
-          ...buildBillingPatch(enrolment, {
-            feeAmount: f.feeAmount, feeEffectiveFrom: f.feeEffectiveFrom,
-            billingTerm: f.billingTerm, termEffectiveFrom: f.termEffectiveFrom, commissionPct: f.commissionPct,
+          instrument: f.instrument || null, teacherId: f.teacherId,
+          attendanceBased: f.attendanceBased,
+          ...buildSchedulePatch(enrolment, schedule, f.scheduleEffectiveFrom, { finalizedMonths }),
+          ...buildBillingPatch(enrolment, { billingTerm: f.billingTerm, termEffectiveFrom: f.termEffectiveFrom }),
+          ...buildRatePatch(enrolment, {
+            syllabus: f.syllabus, grade: f.grade, feeAmount: f.feeAmount, commissionPct: f.commissionPct,
+            effectiveFrom: f.effectiveFrom, onlyThisMonth: f.onlyThisMonth, finalizedMonths,
           }),
         };
+        if (f.startDate !== enrolment.startDate) {
+          patch.startDate = f.startDate;
+          // the first billing-term entry starts with the enrolment, so it moves with the start date
+          const oldYM = ymOfDate(enrolment.startDate);
+          patch.termChanges = (patch.termChanges ?? enrolment.termChanges ?? []).map(t => t.from === oldYM ? { ...t, from: ymOfDate(f.startDate) } : t);
+        }
         await actions.updateEnrolment(enrolment, patch);
         if (depositEditable && Number(depositAmountEdit) !== Number(deposit.amount)) {
           await actions.editDepositFor(enrolment.id, depositAmountEdit);
@@ -104,7 +143,7 @@ export default function EnrolmentForm({
       } else {
         const form = {
           instrument: f.instrument, syllabus: f.syllabus, grade: f.grade, teacherId: f.teacherId,
-          attendanceBased: f.attendanceBased, schedule, billingTerm: f.billingTerm,
+          attendanceBased: f.attendanceBased, schedule, billingTerm: f.billingTerm, startDate: f.startDate,
           feeAmount: f.feeAmount, commissionPct: f.commissionPct,
         };
         if (mode === "register") await actions.registerStudent({ student: { name, phone }, enrolment: form, depositAmount: depositValue, collectNow });
@@ -119,140 +158,147 @@ export default function EnrolmentForm({
   }
 
   const noInstruments = instruments.length === 0;
+  const row = { display: "flex", gap: 11, flexWrap: "wrap" };
+  const col = { display: "flex", flexDirection: "column", gap: 11 };
+  const hint = { fontSize: 11, color: T.muted, lineHeight: 1.6 };
+  const studentName = student?.name ?? students.find(s => s.id === enrolment?.studentId)?.name;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       {noInstruments && <div style={warnBox(T, "#FF5A65")}>No instruments are set up yet. Add them on the Grades & Fees page first.</div>}
 
-      {mode === "register" && (
-        <div style={{ display: "flex", gap: 11 }}>
-          <Inp T={T} label="Full Name" value={name} onChange={e => { setDirty?.(true); setName(e.target.value); }} />
-          <Inp T={T} label="Phone (optional)" value={phone} onChange={e => { setDirty?.(true); setPhone(e.target.value); }} />
+      <Step T={T} n={1} title={mode === "register" ? "Student" : `Student — ${studentName ?? ""}`}>
+        {mode === "register" ? (
+          <div style={row}>
+            <Inp T={T} label="Full Name" value={name} onChange={e => { setDirty?.(true); setName(e.target.value); }} />
+            <Inp T={T} label="Phone (optional)" value={phone} onChange={e => { setDirty?.(true); setPhone(e.target.value); }} />
+          </div>
+        ) : <div style={hint}>{editing ? "Editing this instrument's enrolment." : "Adding another instrument for this student."}</div>}
+        <Inp T={T} label="Start date (no lessons before this day)" type="date" value={f.startDate} onChange={e => set("startDate", e.target.value)} />
+      </Step>
+
+      <Step T={T} n={2} title="Lessons">
+        <div style={row}>
+          <Sel T={T} label="Instrument" value={f.instrument} onChange={e => { set("instrument", e.target.value); set("teacherId", ""); setSched("roomId", ""); }}>
+            {editing && !f.instrument && <option value="">— none —</option>}
+            {instruments.map(i => <option key={i}>{i}</option>)}
+          </Sel>
+          <Sel T={T} label="Teacher" value={f.teacherId} onChange={e => set("teacherId", e.target.value)}>
+            <option value="">— Select teacher —</option>
+            {teacherOptions.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </Sel>
         </div>
-      )}
-      {mode !== "register" && (
-        <div style={{ fontSize: 12, color: T.muted }}>Student: <strong style={{ color: T.text }}>{student?.name ?? students.find(s => s.id === enrolment?.studentId)?.name}</strong></div>
-      )}
-
-      <div style={{ display: "flex", gap: 11 }}>
-        <Sel T={T} label="Instrument" value={f.instrument} onChange={e => { set("instrument", e.target.value); set("teacherId", ""); setSched("roomId", ""); }}>
-          {editing && !f.instrument && <option value="">— none —</option>}
-          {instruments.map(i => <option key={i}>{i}</option>)}
-        </Sel>
-        <Sel T={T} label="Syllabus" value={f.syllabus} onChange={e => { set("syllabus", e.target.value); set("grade", gradesFor(e.target.value)[0]); }}>
-          {SYLLABI.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
-        </Sel>
-        <Sel T={T} label="Grade / Level" value={f.grade} onChange={e => set("grade", e.target.value)}>
-          {syllabusGrades.map(g => <option key={g}>{g}</option>)}
-        </Sel>
-      </div>
-
-      {gradeWarn && (
-        <div style={warnBox(T)}>
-          This enrolment's fee for the current period has already been collected. Changing the grade or lesson length will
-          <strong> not</strong> change the collected amount — it only affects future fees.
-          <div style={{ marginTop: 6 }}><Checkbox T={T} label="I understand" checked={ack} onChange={() => setAck(a => !a)} /></div>
-        </div>
-      )}
-
-      <Sel T={T} label="Teacher" value={f.teacherId} onChange={e => set("teacherId", e.target.value)}>
-        <option value="">— Select teacher —</option>
-        {teacherOptions.map(t => <option key={t.id} value={t.id}>{t.name} ({(t.instruments ?? []).join(", ")})</option>)}
-      </Sel>
-      {f.instrument && teacherOptions.length === 0 && <div style={warnBox(T)}>No teacher is set up to teach {f.instrument}.</div>}
-
-      <div style={{ background: T.panel2, border: `0.6px solid ${T.border2}`, borderRadius: 10, padding: 14 }}>
-        <SectionTitle T={T}>Weekly class</SectionTitle>
-        <div style={{ display: "flex", flexDirection: "column", gap: 11 }}>
+        {f.instrument && teacherOptions.length === 0 && <div style={warnBox(T)}>No teacher is set up to teach {f.instrument}.</div>}
+        <div style={row}>
           <Sel T={T} label="Day" value={f.schedule.dayOfWeek} onChange={e => setSched("dayOfWeek", Number(e.target.value))}>
             {DAYS_OF_WEEK.map((d, i) => <option key={d} value={i}>{d}</option>)}
           </Sel>
-          <div style={{ display: "flex", gap: 11 }}>
-            <Sel T={T} label="Start" value={f.schedule.startTime} onChange={e => setSched("startTime", e.target.value)}>
-              {HOURS.map(h => <option key={h}>{h}</option>)}
-            </Sel>
-            <Sel T={T} label="Duration" value={f.schedule.duration} onChange={e => setSched("duration", e.target.value)}>
-              {DURATIONS.map(d => <option key={d} value={d}>{d} min</option>)}
-            </Sel>
-          </div>
-          <div style={{ fontSize: 11, color: T.muted, marginTop: -4 }}>Ends at <span style={{ color: T.text }}>{schedule.endTime}</span></div>
-          <Sel T={T} label={`Room${f.instrument ? ` (${f.instrument} rooms)` : ""}`} value={f.schedule.roomId} onChange={e => setSched("roomId", e.target.value)}>
-            <option value="">— Select room —</option>
-            {roomOptions.map(r => <option key={r.id} value={r.id}>{r.name} — {(r.types ?? []).join(", ")}</option>)}
+          <label style={{ display: "flex", flexDirection: "column", gap: 5, flex: 1 }}>
+            <span style={{ fontSize: 11, color: T.muted, textTransform: "uppercase", letterSpacing: "0.06em" }}>Start</span>
+            <TimeSelect value={f.schedule.startTime} onChange={v => setSched("startTime", v)}
+              style={{ background: T.input, border: `0.6px solid ${T.border2}`, borderRadius: 4, color: T.text, fontSize: 12, padding: "9px 10px", fontFamily: "inherit", outline: "none" }} />
+          </label>
+          <Sel T={T} label="Length" value={f.schedule.duration} onChange={e => setSched("duration", e.target.value)}>
+            {DURATIONS.map(d => <option key={d} value={d}>{d} min</option>)}
           </Sel>
-          {f.instrument && roomOptions.length === 0 && <div style={warnBox(T)}>No room is set up for {f.instrument}. Add the type to a room on the Rooms page.</div>}
         </div>
+        <div style={hint}>Ends at <span style={{ color: T.text }}>{schedule.endTime}</span></div>
+        <Sel T={T} label={`Room${f.instrument ? ` (${f.instrument} rooms)` : ""}`} value={f.schedule.roomId} onChange={e => setSched("roomId", e.target.value)}>
+          <option value="">— Select room —</option>
+          {roomOptions.map(r => <option key={r.id} value={r.id}>{r.name} — {(r.types ?? []).join(", ")}</option>)}
+        </Sel>
+        {f.instrument && roomOptions.length === 0 && <div style={warnBox(T)}>No room is set up for {f.instrument}. Add the type to a room on the Rooms page.</div>}
         {conflicts.length > 0 && (
-          <div style={{ ...warnBox(T, "#FF5A65"), marginTop: 10 }}>
+          <div style={warnBox(T, "#FF5A65")}>
             <strong>Clash — this slot can't be saved:</strong>
             {conflicts.map((c, i) => <div key={i}>• {describeConflict(c, { students, teachers, rooms })}</div>)}
           </div>
         )}
-      </div>
+      </Step>
 
-      <Checkbox T={T} label="Attendance-based fee (prorated by classes attended)" checked={f.attendanceBased} onChange={() => set("attendanceBased", !f.attendanceBased)} />
-
-      <div style={{ background: T.panel2, border: `0.6px solid ${T.border2}`, borderRadius: 10, padding: 14 }}>
-        <SectionTitle T={T}>Fees & commission</SectionTitle>
-        <div style={{ display: "flex", flexDirection: "column", gap: 11 }}>
-          <div style={{ display: "flex", gap: 11 }}>
-            <Sel T={T} label="Billing term" value={f.billingTerm} onChange={e => set("billingTerm", e.target.value)}>
-              {BILLING_TERMS.map(t => <option key={t} value={t}>{TERM_LABEL[t]}</option>)}
-            </Sel>
-            {editing && f.billingTerm !== (enrolment.billingTerm ?? "monthly") && (
-              <Sel T={T} label="Term changes from" value={f.termEffectiveFrom} onChange={e => set("termEffectiveFrom", e.target.value)}>
-                {monthOpts.map(o => <option key={o.ym} value={o.ym}>{o.label}</option>)}
-              </Sel>
-            )}
-          </div>
-          <div style={{ display: "flex", gap: 11 }}>
-            <Inp T={T} label="Monthly fee (RM)" type="number" min={0} placeholder="Leave blank to use the Grades & Fees price"
-              value={f.feeAmount} onChange={e => set("feeAmount", e.target.value)} />
-            {editing && f.feeAmount !== "" && (
-              <Sel T={T} label="Fee applies from" value={f.feeEffectiveFrom} onChange={e => set("feeEffectiveFrom", e.target.value)}>
-                {monthOpts.map(o => <option key={o.ym} value={o.ym}>{o.label}</option>)}
-              </Sel>
-            )}
-          </div>
-          <Inp T={T} label="Teacher commission % (blank = teacher's default)" type="number" min={0} max={100} placeholder={teachers.find(t => t.id === f.teacherId)?.commissionPct ?? "default"}
-            value={f.commissionPct} onChange={e => set("commissionPct", e.target.value)} />
-          <div style={{ fontSize: 11, color: T.muted, lineHeight: 1.6 }}>
-            Fee, term and commission changes only affect fees that haven't been collected yet. Collected fees keep the amount and rate they were collected at.
-          </div>
+      <Step T={T} n={3} title="Grade, fee & commission">
+        <div style={row}>
+          <Sel T={T} label="Syllabus" value={f.syllabus} onChange={e => { set("syllabus", e.target.value); set("grade", gradesFor(e.target.value)[0]); }}>
+            {SYLLABI.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
+          </Sel>
+          <Sel T={T} label="Grade / Level" value={f.grade} onChange={e => set("grade", e.target.value)}>
+            {syllabusGrades.map(g => <option key={g}>{g}</option>)}
+          </Sel>
         </div>
-      </div>
+        <div style={row}>
+          <Inp T={T} label="Monthly fee (RM)" type="number" min={0} placeholder="Blank = Grades & Fees price"
+            value={f.feeAmount} onChange={e => set("feeAmount", e.target.value)} />
+          <Inp T={T} label="Commission % (blank = teacher's)" type="number" min={0} max={100} placeholder={teachers.find(t => t.id === f.teacherId)?.commissionPct ?? "default"}
+            value={f.commissionPct} onChange={e => set("commissionPct", e.target.value)} />
+        </div>
+        {gradeWarn && (
+          <div style={warnBox(T)}>
+            This enrolment's fee for the current period has already been collected. The collected amount will
+            <strong> not</strong> change — the new lesson length only affects future fees.
+            <div style={{ marginTop: 6 }}><Checkbox T={T} label="I understand" checked={ack} onChange={() => setAck(a => !a)} /></div>
+          </div>
+        )}
+        <div style={row}>
+          <Sel T={T} label="Billing term" value={f.billingTerm} onChange={e => set("billingTerm", e.target.value)}>
+            {BILLING_TERMS.map(t => <option key={t} value={t}>{TERM_LABEL[t]}</option>)}
+          </Sel>
+        </div>
+        <div>
+          <Checkbox T={T} label="Attendance-based fee (prorated by classes attended)" checked={f.attendanceBased} onChange={() => set("attendanceBased", !f.attendanceBased)} />
+        </div>
+        <div style={hint}>Collected fees keep the amount and rate they were collected at.</div>
+      </Step>
 
       {!editing && (
-        <div style={{ background: T.panel2, border: `0.6px solid ${T.border2}`, borderRadius: 10, padding: 14 }}>
-          <SectionTitle T={T}>Registration deposit</SectionTitle>
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <Inp T={T} label="Deposit (RM)" type="number" min={0}
-              value={depositValue} onChange={e => { setDirty?.(true); setDepositInput(e.target.value); }} />
-            <Checkbox T={T} label="Deposit received now (registration is complete once the deposit is collected)" checked={collectNow} onChange={() => setCollectNow(c => !c)} />
-            <div style={{ fontSize: 11, color: T.muted, lineHeight: 1.6 }}>
-              The deposit is not refundable. It is kept as a liability and used to pay the final month's fee when this enrolment stops.
-            </div>
-          </div>
-        </div>
+        <Step T={T} n={4} title="Registration deposit">
+          <Inp T={T} label="Deposit (RM)" type="number" min={0}
+            value={depositValue} onChange={e => { setDirty?.(true); setDepositInput(e.target.value); }} />
+          <Checkbox T={T} label="Deposit received now (registration is complete once collected)" checked={collectNow} onChange={() => setCollectNow(c => !c)} />
+          <div style={hint}>Not refundable. Kept as a liability and used for the final month's fee when this enrolment stops.</div>
+        </Step>
       )}
 
       {editing && deposit && (
-        depositEditable ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <Inp T={T} label={`Deposit (RM) — ${deposit.status}`} type="number" min={0} value={depositAmountEdit}
-              onChange={e => { setDirty?.(true); setDepositAmountEdit(e.target.value); }} />
-            <div style={{ fontSize: 11, color: T.muted, lineHeight: 1.6 }}>A held deposit is a liability, not income, so changing it doesn't affect fees or payroll. It is locked once applied or forfeited.</div>
-          </div>
-        ) : (
-          <div style={{ fontSize: 12, color: T.muted }}>Deposit: <strong style={{ color: T.text }}>RM {deposit.amount}</strong> — {deposit.status} (locked)</div>
-        )
+        <Step T={T} n={4} title="Deposit">
+          {depositEditable ? (
+            <>
+              <Inp T={T} label={`Deposit (RM) — ${deposit.status}`} type="number" min={0} value={depositAmountEdit}
+                onChange={e => { setDirty?.(true); setDepositAmountEdit(e.target.value); }} />
+              <div style={hint}>A held deposit is a liability, not income, so changing it doesn't affect fees or payroll. Locked once applied or forfeited.</div>
+            </>
+          ) : <div style={{ fontSize: 12, color: T.muted }}>RM {deposit.amount} — {deposit.status} (locked)</div>}
+        </Step>
       )}
 
+      {confirmDates && (
+        <Modal T={T} title="Takes effect from" width={420} onClose={() => setConfirmDates(false)}>
+          <div style={col}>
+            {rateChanged && <>
+              <div style={hint}>Grade, fee or commission changed. Earlier months keep what they had.</div>
+              <Sel T={T} label="Takes effect from" value={f.effectiveFrom} onChange={e => set("effectiveFrom", e.target.value)}>
+                {rateMonthOpts.map(o => <option key={o.ym} value={o.ym} disabled={o.locked}>{o.label}{o.locked ? " (finalized)" : ""}</option>)}</Sel>
+              <Checkbox T={T} label="Only for that month (revert from the month after)" checked={f.onlyThisMonth} onChange={() => set("onlyThisMonth", !f.onlyThisMonth)} />
+            </>}
+            {slotChanged && <>
+              <div style={hint}>Day, time or room changed. Lessons before this date stay at the old time.</div>
+              <Inp T={T} label="Class time changes from (date)" type="date" value={f.scheduleEffectiveFrom} onChange={e => set("scheduleEffectiveFrom", e.target.value)} />
+            </>}
+            {termChanged && (
+              <Sel T={T} label="Billing term changes from" value={f.termEffectiveFrom} onChange={e => set("termEffectiveFrom", e.target.value)}>
+                {monthOpts.map(o => <option key={o.ym} value={o.ym}>{o.label}</option>)}</Sel>
+            )}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 9 }}>
+              <Btn T={T} variant="ghost" onClick={() => setConfirmDates(false)}>Cancel</Btn>
+              <Btn T={T} onClick={() => { setConfirmDates(false); submit(); }}>Confirm & Save</Btn>
+            </div>
+          </div>
+        </Modal>
+      )}
       {error && <ShakeBox shake={errShake} style={warnBox(T, "#FF5A65")}>{error}</ShakeBox>}
 
-      <div style={{ display: "flex", justifyContent: "flex-end", gap: 9, marginTop: 4 }}>
+      <div style={{ display: "flex", justifyContent: "flex-end", gap: 9 }}>
         <Btn T={T} variant="ghost" onClick={onCancel}>Cancel</Btn>
-        <Btn T={T} disabled={busy || noInstruments || conflicts.length > 0} onClick={submit}>
+        <Btn T={T} disabled={busy || noInstruments || conflicts.length > 0} onClick={rateChanged || termChanged || slotChanged ? () => setConfirmDates(true) : submit}>
           {busy ? "Saving…" : mode === "register" ? "Register Student" : mode === "add" ? "Add Instrument" : "Save Changes"}
         </Btn>
       </div>

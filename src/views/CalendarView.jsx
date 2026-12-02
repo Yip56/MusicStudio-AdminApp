@@ -1,12 +1,12 @@
 import { useState, useMemo } from "react";
-import { Btn, Badge, Card, SectionTitle, Sel, Inp, Modal, ShakeBox } from "../components/UI.jsx";
+import { Btn, Badge, Card, SectionTitle, Sel, Inp, Modal, ShakeBox, scrimClick } from "../components/UI.jsx";
 import TimeSelect from "../components/TimeSelect.jsx";
 import RemarkField from "../components/RemarkField.jsx";
 import { fmtDate, uid } from "../utils/helpers.js";
 import { getMergedSessionsForDate, getHolidayName, getFifthWeekEnrolments, roomSupportsInstrument, defaultMakeupSlot, findMakeupConflicts } from "../domain/enrolments.js";
 import { dayStatus, fifthKey, listCalendarDays } from "../domain/calendar.js";
 import { timesOverlap, toMinutes, addMinutes } from "../domain/time.js";
-import { TODAY, STATUS_META, HOURS } from "../data/seed.js";
+import { TODAY, STATUS_META } from "../data/seed.js";
 
 // ─── Session Card — click to open attendance popup ────────────────────────────
 function SessionCard({ sess, student, enrolment, teacher, room, onStatusChange, onScheduleMakeup, onRemoveDeferral, onDeleteSession, getSessionsOn, remark, onSaveRemark, T, currentUser }) {
@@ -127,7 +127,7 @@ function SessionCard({ sess, student, enrolment, teacher, room, onStatusChange, 
 
       {modalOpen && (
         <div
-          onClick={tryClose}
+          {...scrimClick(tryClose)}
           style={{
             position:"fixed", inset:0, background:"rgba(0,0,0,0.75)", zIndex:200,
             display:"flex", alignItems:"center", justifyContent:"center",
@@ -307,9 +307,9 @@ export default function CalendarView({
   const [selDate, setSelDate]   = useState(TODAY);
   const [calYear,  setCalYear]  = useState(today.getFullYear());
   const [calMonth, setCalMonth] = useState(today.getMonth());
-  const [viewMode, setViewMode] = useState("both");
 
   const [bookModal,     setBookModal]     = useState(null);
+  const bookTimeSel = { background: T.input, border: `0.6px solid ${T.border2}`, borderRadius: 4, color: T.text, fontSize: 12, padding: "9px 10px", fontFamily: "inherit", outline: "none" };
   const [bookForm,      setBookForm]      = useState({ enrolmentId: "", startTime: "09:00", endTime: "10:00" });
   const [clashWarning,  setClashWarning]  = useState(null);
   const [bookSuccess,   setBookSuccess]   = useState(false);
@@ -851,14 +851,17 @@ export default function CalendarView({
                 {bookable.map(b => <option key={b.e.id} value={b.e.id}>{b.label}</option>)}
               </Sel>
               <div style={{ display: "flex", gap: 11 }}>
-                <Sel T={T} label="Start Time" value={bookForm.startTime}
-                  onChange={e => { setDirty?.(true); setBookTimeError(null); setBookForm(f => ({ ...f, startTime: e.target.value })); }}>
-                  {HOURS.map(h => <option key={h}>{h}</option>)}
-                </Sel>
-                <Sel T={T} label="End Time" value={bookForm.endTime}
-                  onChange={e => { setDirty?.(true); setBookTimeError(null); setBookForm(f => ({ ...f, endTime: e.target.value })); }}>
-                  {HOURS.filter(h => h > bookForm.startTime).map(h => <option key={h}>{h}</option>)}
-                </Sel>
+                {[["Start Time", "startTime"], ["End Time", "endTime"]].map(([label, k]) => (
+                  <label key={k} style={{ display: "flex", flexDirection: "column", gap: 5, flex: 1 }}>
+                    <span style={{ fontSize: 11, color: T.muted, textTransform: "uppercase", letterSpacing: "0.06em" }}>{label}</span>
+                    <TimeSelect value={bookForm[k]} style={bookTimeSel}
+                      onChange={v => { setDirty?.(true); setBookTimeError(null); setBookForm(f => {
+                        // moving the start keeps the session length
+                        if (k === "startTime") { const len = toMinutes(f.endTime) - toMinutes(f.startTime); return { ...f, startTime: v, ...(len > 0 && { endTime: addMinutes(v, len) }) }; }
+                        return { ...f, [k]: v };
+                      }); }} />
+                  </label>
+                ))}
               </div>
               {bookTimeError && (
                 <ShakeBox shake={bookShake} style={{ fontSize: 12, color: "#FF5A65", background: "rgba(255,90,101,0.08)", border: "0.6px solid rgba(255,90,101,0.35)", borderRadius: 6, padding: "7px 10px" }}>
@@ -917,22 +920,12 @@ export default function CalendarView({
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 }}>
         <h2 style={{ fontSize: 22, fontWeight: 800, color: T.text }}>Calendar & Rooms</h2>
-        <div data-search="calendar.views" style={{ display: "flex", gap: 6 }}>
-          {[["both","Both"],["month","Month"],["day","Day"]].map(([id, label]) => (
-            <Btn key={id} T={T} variant={viewMode === id ? "active" : "ghost"}
-              style={{ padding: "6px 14px", fontSize: 12 }} onClick={() => setViewMode(id)}>{label}</Btn>
-          ))}
-        </div>
       </div>
 
-      {viewMode === "month" && MonthSide}
-      {viewMode === "day"   && DayView}
-      {viewMode === "both"  && (
-        <div style={{ display: "grid", gridTemplateColumns: "320px 1fr", gap: 16, alignItems: "start" }}>
-          {MonthSide}
-          <div>{DayView}</div>
-        </div>
-      )}
+      <div style={{ display: "grid", gridTemplateColumns: "320px 1fr", gap: 16, alignItems: "start" }}>
+        {MonthSide}
+        <div>{DayView}</div>
+      </div>
 
       {bookingModals}
     </div>

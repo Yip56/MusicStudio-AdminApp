@@ -158,6 +158,9 @@ v7 originally planned a "grade lock"; it was **replaced by Finalize Month**. Gra
 - Term / fee / commission changes go through `buildBillingPatch` (validates, builds `termChanges` / `feeOverride`) and only affect fees not yet collected.
 - Admin flat fee is per month of the period (`adminFlatFee × months`, capped at gross).
 
+## Dated rates (`domain/billing.js`)
+`enrolment.rateHistory [{from "YYYY-MM", syllabus, grade, fee|null, commissionPct|null}]` records grade/syllabus, fee override and commission **per month**. The top-level `grade/syllabus/feeOverride/commissionPct` mirror the latest entry. No history ⇒ synthesised from the top-level fields (no migration). Read with `ratesForMonth(e, ym)`; write only via `buildRatePatch` (EnrolmentForm "Takes effect from" month, past months allowed, finalized months rejected, optional "only that month"). Lesson length (schedule.duration) and teacher are **not** dated.
+
 ## Commission snapshot rule
 Rate = `enrolment.commissionPct ?? teacher.commissionPct ?? 60` (`resolveCommissionPct`). **When a fee is marked collected, `snap` is written to the ledger entry** (`periodFee, discountAmount, commissionPct, adminFlatFee, term, periodMonths, periodStart` via `buildCollectionSnapshot`). `buildEnrolmentRow` reads `snap` for collected fees, so later fee/grade/discount/commission/teacher-default edits never change a collected fee or past commission. Un-collecting clears `snap`.
 

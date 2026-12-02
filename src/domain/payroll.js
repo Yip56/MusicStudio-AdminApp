@@ -9,7 +9,7 @@
 //   depositApplied  { depositId, amount }                    deposit offsetting the final fee
 //   deferredToMonth, deferredFromMonths[], deferredFromAmounts{}
 import { addMonths, parseYM } from "./time.js";
-import { getBillingPeriod, periodFee, calcDiscountAmount, resolveCommissionPct } from "./billing.js";
+import { getBillingPeriod, periodFee, calcDiscountAmount, resolveCommissionPct, ratesForMonth } from "./billing.js";
 import { getScheduledCountForMonth, getAttendedCountForMonth } from "./enrolments.js";
 
 /**
@@ -70,10 +70,13 @@ export function buildCollectionSnapshot(row) {
  * One payroll row for an enrolment in `ym`, or null if it isn't billable that month.
  * ctx: { ym, ledger, teachers, tables:{fees,contemporaryFees}, adminFlatFee, attendance, calendar }
  */
-export function buildEnrolmentRow(ctx, enrolment) {
+export function buildEnrolmentRow(ctx, current) {
   const { ym, ledger = {}, teachers = [], tables = {}, adminFlatFee = 0, attendance = [], calendar } = ctx;
-  const period = getBillingPeriod(enrolment, ym);
+  const period = getBillingPeriod(current, ym);
   if (!period.active) return null;
+  // Show the grade/syllabus that applied in this month, not today's
+  const { syllabus, grade } = ratesForMonth(current, ym);
+  const enrolment = { ...current, syllabus, grade };
 
   const entry   = ledger[enrolment.id] ?? {};
   const teacher = teachers.find(t => t.id === enrolment.teacherId);
@@ -83,7 +86,7 @@ export function buildEnrolmentRow(ctx, enrolment) {
       enrolment, eid: enrolment.id, teacherId: enrolment.teacherId, period, entry,
       covered: true, coveredBy: period.startYM, collected: false,
       fee: 0, discountAmount: 0, net: 0, gross: 0, teacherCut: 0, adminCut: 0, flatDeducted: 0,
-      scheduled: 0, attended: 0, commissionPct: resolveCommissionPct(enrolment, teacher),
+      scheduled: 0, attended: 0, commissionPct: resolveCommissionPct(enrolment, teacher, ym),
       deferredToMonth: null, deferredFromMonths: [], deferredFromDetails: [], deferredGrossExtra: 0,
       hypotheticalGross: 0, depositApplied: 0, dueFromStudent: 0, discount: null, flatFeePerMonth: adminFlatFee,
     };
@@ -94,7 +97,7 @@ export function buildEnrolmentRow(ctx, enrolment) {
   const fee       = snap?.periodFee ?? periodFee(enrolment, ym, period.months, tables.fees, tables.contemporaryFees);
   const discount  = entry.discount ?? null;
   const discountAmount = snap ? snap.discountAmount : calcDiscountAmount(fee, discount);
-  const commissionPct  = snap?.commissionPct ?? resolveCommissionPct(enrolment, teacher);
+  const commissionPct  = snap?.commissionPct ?? resolveCommissionPct(enrolment, teacher, ym);
   const flatFeePerMonth = snap?.adminFlatFee ?? adminFlatFee;
   const { scheduled, attended } = countsForPeriod(enrolment, ym, period.months, attendance, calendar);
 

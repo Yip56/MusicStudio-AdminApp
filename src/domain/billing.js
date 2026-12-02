@@ -28,9 +28,75 @@ export function assertCommissionPct(pct) {
   return n;
 }
 
-/** Enrolment override → teacher default → studio default. */
-export function resolveCommissionPct(enrolment, teacher) {
-  if (enrolment?.commissionPct !== null && enrolment?.commissionPct !== undefined) return Number(enrolment.commissionPct);
+// ─── Dated rates (syllabus, grade, fee override, commission) ──────────────────
+
+const BASE_YM = "0000-00";
+const byFrom = (a, b) => a.from.localeCompare(b.from);
+
+/**
+ * The enrolment's rate history, oldest first: [{from, syllabus, grade, fee|null, commissionPct|null}].
+ * Enrolments with no `rateHistory` get one synthesised from their current fields (and legacy feeOverride).
+ */
+export function rateHistory(e) {
+  if (e?.rateHistory?.length) return [...e.rateHistory].sort(byFrom);
+  const base = { from: BASE_YM, syllabus: e?.syllabus, grade: e?.grade, fee: null, commissionPct: e?.commissionPct ?? null };
+  const o = e?.feeOverride;
+  return o && o.amount !== null && o.amount !== undefined ? [base, { ...base, from: o.effectiveFrom, fee: Number(o.amount) }] : [base];
+}
+
+/** The rates in force for `ym` (latest entry starting on or before it). */
+export function ratesForMonth(e, ym) {
+  const h = rateHistory(e);
+  let cur = h[0];
+  for (const x of h) if (x.from <= ym) cur = x;
+  return cur;
+}
+
+/**
+ * Edit grade / syllabus / fee / commission from `form.effectiveFrom` onward (or only that month with
+ * `onlyThisMonth`). Only fields that differ from the enrolment's current values are written, so earlier
+ * months keep what they had. Returns the enrolment patch ({} if nothing changed).
+ *   form: { syllabus, grade, feeAmount ("" = standard fee), commissionPct ("" = teacher default),
+ *           effectiveFrom, onlyThisMonth, finalizedMonths }
+ */
+export function buildRatePatch(prev, form) {
+  const blank = v => v === "" || v === null || v === undefined;
+  const next = { syllabus: form.syllabus, grade: form.grade, fee: null, commissionPct: null };
+  if (!blank(form.feeAmount)) {
+    next.fee = Number(form.feeAmount);
+    if (!Number.isFinite(next.fee) || next.fee < 0) throw new Error("Fee must be zero or more.");
+  }
+  if (!blank(form.commissionPct)) next.commissionPct = assertCommissionPct(form.commissionPct);
+
+  const latest = ratesForMonth(prev, "9999-99");
+  const keys = Object.keys(next).filter(k => (latest[k] ?? null) !== next[k]);
+  if (!keys.length) return {};
+
+  const from = form.effectiveFrom;
+  if (!from) throw new Error("Choose the month the change takes effect.");
+  if (enrolmentStartYM(prev) && from < enrolmentStartYM(prev)) throw new Error("The change cannot start before the enrolment did.");
+  if ((form.finalizedMonths ?? []).includes(from)) throw new Error(`${from} is already finalized. Choose a later month, or ask a sysadmin to revise it from Archive.`);
+
+  const to = form.onlyThisMonth ? addMonths(from, 1) : null;
+  const h = rateHistory(prev);
+  const ensure = ym => { if (!h.some(x => x.from === ym)) h.push({ ...ratesForMonth(prev, ym), from: ym }); };
+  ensure(from);
+  if (to) ensure(to);
+  h.sort(byFrom);
+  const hist = h.map(x => (x.from >= from && (!to || x.from < to) ? { ...x, ...Object.fromEntries(keys.map(k => [k, next[k]])) } : x));
+
+  const last = hist.at(-1);
+  return {
+    rateHistory: hist,
+    syllabus: last.syllabus, grade: last.grade, commissionPct: last.commissionPct,
+    feeOverride: last.fee === null ? null : { amount: last.fee, effectiveFrom: last.from },
+  };
+}
+
+/** Enrolment override for `ym` (or the current one) → teacher default → studio default. */
+export function resolveCommissionPct(enrolment, teacher, ym = null) {
+  const own = ym ? ratesForMonth(enrolment, ym).commissionPct : enrolment?.commissionPct;
+  if (own !== null && own !== undefined) return Number(own);
   if (teacher?.commissionPct !== null && teacher?.commissionPct !== undefined) return Number(teacher.commissionPct);
   return DEFAULT_COMMISSION_PCT;
 }
@@ -48,13 +114,13 @@ export function standardMonthlyFee(enrolment, fees = {}, contemporaryFees = {}) 
 }
 
 /**
- * Monthly fee that applies to `ym`: the enrolment's own override from its effective month
- * onwards, otherwise the standard table fee. Past months never see a later override.
+ * Monthly fee that applies to `ym`: the override in force that month (see rateHistory), otherwise the
+ * standard table fee for the grade in force that month. Past months never see a later change.
  */
 export function resolveMonthlyFee(enrolment, ym, fees, contemporaryFees) {
-  const o = enrolment?.feeOverride;
-  if (o && o.amount !== null && o.amount !== undefined && ym >= o.effectiveFrom) return Number(o.amount);
-  return standardMonthlyFee(enrolment, fees, contemporaryFees);
+  const r = ratesForMonth(enrolment, ym);
+  if (r.fee !== null && r.fee !== undefined) return Number(r.fee);
+  return standardMonthlyFee({ ...enrolment, syllabus: r.syllabus, grade: r.grade }, fees, contemporaryFees);
 }
 
 // ─── Billing periods ──────────────────────────────────────────────────────────

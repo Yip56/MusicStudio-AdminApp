@@ -1,4 +1,5 @@
 import { useState, useMemo, useRef, useEffect } from "react";
+import { scrimClick } from "./UI.jsx";
 import { searchEntries } from "../domain/search.js";
 import { SEARCH_ENTRIES, PAGE_META, buildLiveEntries } from "../data/searchIndex.js";
 
@@ -43,7 +44,7 @@ export default function CommandPalette({
   };
 
   return (
-    <div className="sos-fade" onClick={onClose} style={{
+    <div className="sos-fade" {...scrimClick(onClose)} style={{
       position: "fixed", inset: 0, zIndex: 400, background: "rgba(0,0,0,0.6)",
       display: "flex", justifyContent: "center", alignItems: "flex-start", padding: "max(12vh, env(safe-area-inset-top)) 12px 0",
     }}>

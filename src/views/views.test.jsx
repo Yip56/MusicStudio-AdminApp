@@ -97,13 +97,10 @@ describe("ProductsView", () => {
 });
 
 describe("views render with realistic data", () => {
-  it("Students: a two-instrument student gets one row per instrument", () => {
+  it("Students: a two-instrument student is one row listing both instruments", () => {
     const out = html(Students);
-    expect(count(out, "Mia Tan")).toBeGreaterThanOrEqual(2);
-    expect(out).toContain("Piano");
-    expect(out).toContain("Drum");
-    expect(out).toContain("2 instruments");
-    expect(out).toContain("Registration incomplete"); // e2's deposit is still pending
+    expect(count(out, "Mia Tan")).toBe(1);
+    expect(out).toMatch(/Piano, Drum|Drum, Piano/);
   });
 
   it("Students (teacher): sees only their own enrolments and no deposit/admin columns", () => {
@@ -112,7 +109,7 @@ describe("views render with realistic data", () => {
     expect(out).toContain("Noah Lee");
     expect(out).not.toContain("Deposit held");
     expect(out).not.toContain("Registration incomplete");
-    expect(out).toContain("Click to edit");
+    expect(out).toContain("Details");
     expect(out).not.toContain("Update Grade"); // moved into the details panel
   });
 
@@ -267,12 +264,12 @@ describe("EnrolmentForm", () => {
 });
 
 describe("UX layer (sheet, palette, filters)", () => {
-  it("Students: filter chips and one primary action per row", () => {
+  it("Students: one filter search box (no chip row) and one primary action per row", () => {
     const out = html(Students);
-    expect(out).toContain("Deposit pending");   // admin-only chip
-    expect(out).toContain("aria-pressed");
+    expect(out).toContain('data-search="students.filters"');
+    expect(out).not.toContain("aria-pressed");  // old chip row is gone
+    expect(out).not.toContain("Show stopped");
     expect(out).not.toContain(">Stop<");        // Stop/Delete moved into the detail panel
-    expect(html(Students, { currentUser: teacher })).not.toContain("Deposit pending");
   });
 
   it("Students (mobile): cards open a sheet instead of expanding in place", () => {

@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect, useRef } from "react";
-import { Card, Btn, Badge, Modal, Inp, ShakeBox, Checkbox } from "../components/UI.jsx";
+import { Card, Btn, FilterChip, Badge, Modal, Inp, ShakeBox, Checkbox } from "../components/UI.jsx";
 import { useShakeError } from "../hooks/useShakeError.js";
 import * as XLSX from "xlsx";
 import { MAX_IMAGES, PRODUCT_SHEET_HEADERS, categoriesOf, planProductImport } from "../domain/products.js";
@@ -18,6 +18,8 @@ export default function ProductsView({ products = [], actions, T, isMobile, setD
   const [catFilter, setCatFilter] = useState("all");
   const [plan, setPlan] = useState(null);              // import preview: planProductImport result
   const [importing, setImporting] = useState(false);
+  const [removing, setRemoving] = useState(null);      // product awaiting delete confirmation
+  const [removeBusy, setRemoveBusy] = useState(false);
   const importRef = useRef(null);
   const fileRef = useRef(null);
 
@@ -62,9 +64,11 @@ export default function ProductsView({ products = [], actions, T, isMobile, setD
     } catch (e) { setPageError(e.message); }
     finally { setSaving(false); setStatus(""); }
   }
-  async function remove(p) {
-    if (!confirm(`Remove "${p.name}" and its photos? This cannot be undone.`)) return;
-    try { await actions.removeProduct(p.id); } catch (e) { setPageError(e.message); }
+  async function remove() {
+    setRemoveBusy(true);
+    try { await actions.removeProduct(removing.id); }
+    catch (e) { setPageError(e.message); }
+    finally { setRemoveBusy(false); setRemoving(null); }
   }
   async function togglePublished(p) {
     try {
@@ -211,6 +215,24 @@ export default function ProductsView({ products = [], actions, T, isMobile, setD
     </Modal>
   );
 
+  const removeModal = removing && (
+    <Modal T={T} title="Remove product?" onClose={() => !removeBusy && setRemoving(null)} width={420}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <div style={{ fontSize: 13, color: T.text, lineHeight: 1.6 }}>
+          You are about to permanently remove <b>{removing.name}</b>
+          {removing.images?.length > 0 && <> and its {removing.images.length} photo{removing.images.length > 1 ? "s" : ""}</>}.
+        </div>
+        <div style={{ fontSize: 12, color: "#FF5A65", background: "rgba(255,90,101,0.08)", border: "0.6px solid rgba(255,90,101,0.35)", borderRadius: 6, padding: "8px 11px", lineHeight: 1.6 }}>
+          This cannot be undone. It disappears from the public website straight away. To keep it but stop showing it, use <b>Hide</b> instead.
+        </div>
+        <div style={{ display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: 9 }}>
+          <Btn T={T} variant="ghost" onClick={() => setRemoving(null)} disabled={removeBusy}>Cancel</Btn>
+          <Btn T={T} variant="danger" onClick={remove} disabled={removeBusy}>{removeBusy ? "Removing…" : "Remove product"}</Btn>
+        </div>
+      </div>
+    </Modal>
+  );
+
   const FILTERS = [["all", "All"], ["published", "On website"], ["hidden", "Hidden"], ["sold_out", "Sold out"]];
 
   return (
@@ -219,7 +241,7 @@ export default function ProductsView({ products = [], actions, T, isMobile, setD
         <h2 style={{ fontSize: isMobile ? 18 : 24, fontWeight: 700, color: T.text, fontFamily: "'Red Hat Display', 'Plus Jakarta Sans', sans-serif" }}>Products</h2>
         <div style={{ display: "flex", gap: 7, alignItems: "center", flexWrap: "wrap" }}>
           {FILTERS.map(([k, l]) => (
-            <Btn key={k} T={T} variant={filter === k ? "active" : "ghost"} style={{ padding: "6px 13px", fontSize: 12 }} onClick={() => setFilter(k)}>{l}</Btn>
+            <FilterChip key={k} T={T} label={l} active={filter === k} onClick={() => setFilter(k)} />
           ))}
           <Btn T={T} onClick={openAdd} style={{ marginLeft: 6, background: "#CB3CFF", color: "#fff", padding: "8px 16px", fontSize: 12 }}>+ Add Product</Btn>
         </div>
@@ -238,7 +260,7 @@ export default function ProductsView({ products = [], actions, T, isMobile, setD
       {categories.length > 0 && (
         <div style={{ display: "flex", gap: 7, marginBottom: 14, flexWrap: "wrap" }}>
           {["all", ...categories].map(c => (
-            <Btn key={c} T={T} variant={catFilter === c ? "active" : "ghost"} style={{ padding: "5px 12px", fontSize: 11 }} onClick={() => setCatFilter(c)}>{c === "all" ? "All categories" : c}</Btn>
+            <FilterChip key={c} T={T} label={c === "all" ? "All categories" : c} active={catFilter === c} onClick={() => setCatFilter(c)} />
           ))}
         </div>
       )}
@@ -258,10 +280,11 @@ export default function ProductsView({ products = [], actions, T, isMobile, setD
                 {p.published ? <Badge label="On website" color="#4ade80" bg="#052e16" /> : <Badge label="Hidden" color="#9ca3af" bg="#1f2937" />}
                 {p.status === "sold_out" && <Badge label="Sold out" color="#fbbf24" bg="#451a03" />}
               </div>
-              <div style={{ display: "flex", gap: 5 }}>
+              <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
                 <Btn T={T} variant="ghost" style={{ padding: "3px 9px", fontSize: 11 }} onClick={() => openEdit(p)}>Edit</Btn>
                 <Btn T={T} variant="ghost" style={{ padding: "3px 9px", fontSize: 11 }} onClick={() => togglePublished(p)}>{p.published ? "Hide" : "Show"}</Btn>
-                <Btn T={T} variant="danger" style={{ padding: "3px 9px", fontSize: 11 }} onClick={() => remove(p)}>✕</Btn>
+                {/* pushed to the far end so it isn't hit by accident */}
+                <Btn T={T} variant="ghost" aria-label={`Remove ${p.name}`} style={{ padding: "3px 9px", fontSize: 11, marginLeft: "auto", color: "#FF5A65" }} onClick={() => setRemoving(p)}>Remove</Btn>
               </div>
             </div>
           </Card>
@@ -275,6 +298,7 @@ export default function ProductsView({ products = [], actions, T, isMobile, setD
 
       {modalView}
       {importModal}
+      {removeModal}
     </div>
   );
 }

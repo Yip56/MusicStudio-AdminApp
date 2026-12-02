@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   getSessionsForDate, getMergedSessionsForDate, findScheduleConflicts, validateEnrolment,
   newEnrolmentDoc, stopEnrolmentPatch, needsCollectedFeeWarning, getScheduledCountForMonth,
-  defaultMakeupSlot, findMakeupConflicts, getPeriodRange, getScheduledCountInRange, getAttendedCountInRange,
+  defaultMakeupSlot, findMakeupConflicts, scheduleOn, buildSchedulePatch, getPeriodRange, getScheduledCountInRange, getAttendedCountInRange,
 } from "./enrolments.js";
 
 const sched = (dayOfWeek, startTime, endTime, roomId, duration = "60") => ({ dayOfWeek, startTime, endTime, roomId, duration });
@@ -206,5 +206,30 @@ describe("attendance chart periods", () => {
     ];
     expect(getAttendedCountInRange("e1", "2026-08-01", SAT, att)).toBe(1);
     expect(getAttendedCountInRange("e1", "2026-08-03", SAT, att)).toBe(1);
+  });
+});
+
+describe("dated class time changes", () => {
+  const e = { id: "e1", studentId: "s1", teacherId: "t1", status: "active", startDate: "2026-01-01", endDate: null,
+    schedule: sched(6, "09:00", "10:00", "r1") }; // Saturdays 09:00
+  const moved = { ...e, ...buildSchedulePatch(e, { dayOfWeek: 5, startTime: "15:00", roomId: "r2", duration: "60" }, "2026-08-14") };
+
+  it("keeps the old slot before the effective date and uses the new one from it", () => {
+    expect(scheduleOn(moved, "2026-08-08")).toMatchObject({ dayOfWeek: 6, startTime: "09:00", roomId: "r1" });
+    expect(scheduleOn(moved, "2026-08-14")).toMatchObject({ dayOfWeek: 5, startTime: "15:00", endTime: "16:00", roomId: "r2" });
+  });
+  it("renders past Saturdays at the old time and later Fridays at the new one", () => {
+    expect(getSessionsForDate("2026-08-08", [moved])[0]).toMatchObject({ startTime: "09:00", roomId: "r1" });
+    expect(getSessionsForDate("2026-08-15", [moved])).toHaveLength(0);
+    expect(getSessionsForDate("2026-08-21", [moved])[0]).toMatchObject({ startTime: "15:00", roomId: "r2" });
+  });
+  it("rejects a missing date, a finalized month and a start before the student start date", () => {
+    const to = { dayOfWeek: 5, startTime: "15:00", roomId: "r1", duration: "60" };
+    expect(() => buildSchedulePatch(e, to, "")).toThrow();
+    expect(() => buildSchedulePatch(e, to, "2026-08-14", { finalizedMonths: ["2026-08"] })).toThrow(/finalized/);
+    expect(() => buildSchedulePatch(e, to, "2025-12-01")).toThrow();
+  });
+  it("a length-only change needs no date", () => {
+    expect(buildSchedulePatch(e, { ...e.schedule, duration: "45" }, "").schedule.endTime).toBe("09:45");
   });
 });
