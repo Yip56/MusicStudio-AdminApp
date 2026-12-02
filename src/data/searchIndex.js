@@ -12,10 +12,11 @@ const ALL = ["teacher", "admin", "sysadmin"];
 
 export const PAGE_META = {
   dashboard: { roles: ADMIN, keywords: ["home", "overview", "summary", "stats", "welcome"] },
-  calendar:  { roles: ALL,   keywords: ["schedule", "timetable", "classes", "sessions", "attendance", "rooms booking", "make-up", "holiday"] },
+  calendar:  { roles: ALL,   keywords: ["schedule", "timetable", "classes", "sessions", "attendance", "rooms booking", "deferred", "make-up", "holiday"] },
   students:  { roles: ALL,   keywords: ["pupils", "enrolments", "enrollment", "register", "deposit", "grade", "learners"] },
   payroll:   { roles: ADMIN, keywords: ["salary", "fees", "collect", "commission", "teacher pay", "month end", "money"] },
   discounts: { roles: ADMIN, keywords: ["promotion", "promo", "voucher", "offer", "rebate"] },
+  programs:  { roles: ADMIN, keywords: ["program", "package", "trial", "lump sum", "course", "lessons"] },
   grades:    { roles: ADMIN, keywords: ["fees", "price", "pricing", "instruments", "syllabus", "tuition", "rates"] },
   rooms:     { roles: ADMIN, keywords: ["room", "studio room", "availability", "occupied", "free"] },
   archive:   { roles: ALL,   keywords: ["finalized", "history", "backup", "past months", "notifications", "export"] },
@@ -35,7 +36,7 @@ export const SEARCH_ENTRIES = [
   // ── Calendar
   { id: "calendar.month",       page: "calendar", label: "Month calendar",           keywords: ["date picker", "previous month", "next month", "pick a day", "go to date"] },
   { id: "calendar.my-classes",  page: "calendar", label: "My classes only (admins who teach)", keywords: ["my students", "own classes", "filter mine", "teacher profile"], roles: ["admin", "sysadmin"] },
-  { id: "calendar.book",        page: "calendar", label: "Book a room / extra session", keywords: ["one-off", "extra class", "book session", "room booking", "reserve room", "clash", "make-up class"] },
+  { id: "calendar.book",        page: "calendar", label: "Book a room / extra session", keywords: ["one-off", "extra class", "book session", "room booking", "reserve room", "clash", "deferred class"] },
   { id: "calendar.close-day",   page: "calendar", label: "Mark day closed",          keywords: ["holiday", "closure", "studio closed", "no classes", "close studio"], roles: ADMIN },
   { id: "calendar.run-holiday", page: "calendar", label: "Run classes on a public holiday", keywords: ["open on holiday", "work on holiday", "override holiday"], roles: ADMIN },
 
@@ -44,7 +45,7 @@ export const SEARCH_ENTRIES = [
   { id: "students.filters",    page: "students", label: "Filter students",           keywords: ["by instrument", "by teacher", "deposit pending", "stopped students", "show stopped", "filter tags", "chips"] },
   { id: "students.table",      page: "students", label: "Student list",              keywords: ["all students", "enrolments", "table", "who learns what", "teacher of student"] },
   { id: "students.form",       page: "students", label: "Register a new student",    keywords: ["add student", "new student", "enrol", "sign up", "registration", "new pupil", "+ register"], roles: ADMIN, open: "register" },
-  { id: "students.instrument", page: "students", label: "Add another instrument to a student", keywords: ["second instrument", "+ instrument", "extra instrument", "new enrolment"], roles: ADMIN, open: "selectFirst", hint: "Opens the first student's details — pick the student you want." },
+  { id: "students.instrument", page: "students", label: "New enrolment for a student (another instrument)", keywords: ["second instrument", "+ instrument", "extra instrument", "new enrolment"], roles: ADMIN, open: "selectFirst", hint: "Opens the first student's details — pick the student you want." },
   { id: "students.edit",       page: "students", label: "Edit a student's enrolment", keywords: ["change teacher", "change time", "change room", "change fee", "billing term", "commission override", "fee override"], roles: ADMIN, open: "selectFirst", hint: "Opens the first student's details — pick the student you want." },
   { id: "students.deposit",    page: "students", label: "Student deposit",           keywords: ["registration deposit", "collect deposit", "apply deposit", "forfeit", "backfill deposit"], roles: ADMIN, open: "selectFirst", hint: "Opens the first student's details — pick the student you want." },
   { id: "students.stop",       page: "students", label: "Stop a student / end enrolment", keywords: ["quit", "withdraw", "leave", "last lesson", "stop lessons", "drop out", "cancel enrolment"], roles: ADMIN, open: "selectFirst", hint: "Opens the first student's details — pick the student you want." },

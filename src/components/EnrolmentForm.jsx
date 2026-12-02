@@ -6,7 +6,8 @@ import {
   DURATIONS, gradesFor, roomSupportsInstrument, findScheduleConflicts, describeConflict,
   withEndTime, needsCollectedFeeWarning, buildSchedulePatch,
 } from "../domain/enrolments.js";
-import { BILLING_TERMS, TERM_LABEL, buildBillingPatch, buildRatePatch, ratesForMonth } from "../domain/billing.js";
+import { BILLING_TERMS, TERM_LABEL, standardMonthlyFee, buildBillingPatch, buildRatePatch, ratesForMonth } from "../domain/billing.js";
+import { programFields } from "../domain/programs.js";
 import { addMonths, monthsBetween, ymOfDate, formatYMLong } from "../domain/time.js";
 
 const warnBox = (T, color = "#FDB52A") => ({
@@ -30,15 +31,18 @@ const Step = ({ T, n, title, children }) => (
  *   mode "register" – new student + first enrolment + deposit
  *   mode "add"      – another instrument for an existing student (own teacher/room/time/deposit)
  *   mode "edit"     – change an existing enrolment (grade, slot, fee, term, commission…)
+ *   `program` (with mode "register") signs a new student up to a program: lessons only, no grade/fee/deposit.
+ *   `endsProgram` (with mode "add") continues a finished program student: the program enrolment is ended on save.
  *
  * Grade lock was replaced by Finalize Month: editing grade / duration after this period's fee was
  * collected is allowed, but needs an explicit acknowledgement here.
  */
 export default function EnrolmentForm({
   T, mode, student, enrolment, enrolments, students, teachers, rooms, instruments, tables,
-  deposit, feeCollectedThisPeriod = false, finalizedMonths = [], actions, onDone, onCancel, setDirty,
+  deposit, feeCollectedThisPeriod = false, finalizedMonths = [], actions, onDone, onCancel, setDirty, program = null, endsProgram = null,
 }) {
   const editing = mode === "edit";
+  const isProgram = !!program || !!enrolment?.programId;
   const startYM = ymOfDate(enrolment?.startDate ?? TODAY);
   const curYM   = ymOfDate(TODAY);
 
@@ -53,11 +57,11 @@ export default function EnrolmentForm({
     effectiveFrom: curYM, onlyThisMonth: false, termEffectiveFrom: addMonths(curYM, 1), scheduleEffectiveFrom: TODAY,
   } : {
     startDate: TODAY,
-    instrument: instruments[0] ?? "", syllabus: "classical", grade: "Beginner", teacherId: "", attendanceBased: false,
-    schedule: { dayOfWeek: 6, startTime: "09:00", duration: "60", roomId: "" },
+    instrument: endsProgram?.instrument ?? instruments[0] ?? "", syllabus: "classical", grade: "Beginner", teacherId: endsProgram?.teacherId ?? "", attendanceBased: false,
+    schedule: endsProgram ? { ...endsProgram.schedule } : { dayOfWeek: 6, startTime: "09:00", duration: "60", roomId: "" }, // continuing keeps their class slot
     billingTerm: "monthly", commissionPct: "", feeAmount: "", effectiveFrom: curYM, onlyThisMonth: false, termEffectiveFrom: curYM,
   });
-  const [depositInput,  setDepositInput]  = useState("");
+  const [depositInput,  setDepositInput]  = useState(null);   // null = untouched: follows the monthly fee
   // Editing a registered student: the deposit amount can be changed while it is pending or held
   const depositEditable = editing && ["pending", "held"].includes(deposit?.status);
   const [depositAmountEdit, setDepositAmountEdit] = useState(deposit ? String(deposit.amount) : "");
@@ -84,13 +88,19 @@ export default function EnrolmentForm({
     attendanceBased: f.attendanceBased, schedule, startDate: f.startDate || TODAY,
   };
 
+  // Editing something else (fee, deposit…) on an unchanged class can't create a clash
+  const classMoved = !editing || f.teacherId !== enrolment.teacherId || f.instrument !== (enrolment.instrument ?? "")
+    || ["dayOfWeek", "startTime", "endTime", "roomId"].some(k => schedule[k] !== enrolment.schedule?.[k]);
   const conflicts = useMemo(
-    () => findScheduleConflicts(candidate, enrolments, { ignoreId: enrolment?.id ?? null, asOf: TODAY }),
+    // not while saving: the new enrolment arrives from Firestore before the save finishes and would clash with itself
+    () => classMoved && !busy ? findScheduleConflicts(candidate, enrolments, { ignoreId: enrolment?.id ?? null, asOf: TODAY }) : [],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [f.teacherId, f.instrument, JSON.stringify(schedule), enrolments],
+    [classMoved, busy, f.teacherId, f.instrument, JSON.stringify(schedule), enrolments],
   );
 
-  const depositValue = depositInput;
+  // The deposit defaults to the monthly fee (the fee override if set, else the Grades & Fees price) and follows it until typed over
+  const defaultDeposit = f.feeAmount !== "" ? Number(f.feeAmount) || 0 : standardMonthlyFee({ instrument: f.instrument, syllabus: f.syllabus, grade: f.grade, schedule }, tables?.fees, tables?.contemporaryFees);
+  const depositValue = depositInput ?? String(defaultDeposit);
 
   const gradeWarn = editing && f.effectiveFrom <= curYM && needsCollectedFeeWarning(
     enrolment, { ...enrolment, grade: f.grade, syllabus: f.syllabus, schedule }, feeCollectedThisPeriod,
@@ -102,16 +112,17 @@ export default function EnrolmentForm({
   const rateMonthOpts = Array.from({ length: monthsBetween(firstYM, curYM) + 13 }, (_, i) => addMonths(firstYM, i))
     .map(ym => ({ ym, label: formatYMLong(ym), locked: finalizedMonths.includes(ym) }));
 
-  const rateChanged = editing && (() => {
+  const rateChanged = editing && !isProgram && (() => {
     const l = ratesForMonth(enrolment, "9999-99");
     return f.syllabus !== l.syllabus || f.grade !== l.grade || (f.feeAmount === "" ? null : Number(f.feeAmount)) !== l.fee
       || (f.commissionPct === "" ? null : Number(f.commissionPct)) !== l.commissionPct;
   })();
   const slotChanged = editing && (Number(f.schedule.dayOfWeek) !== enrolment.schedule.dayOfWeek
     || f.schedule.startTime !== enrolment.schedule.startTime || f.schedule.roomId !== enrolment.schedule.roomId);
-  const termChanged = editing && f.billingTerm !== (enrolment.billingTerm ?? "monthly");
+  const termChanged = editing && !isProgram && f.billingTerm !== (enrolment.billingTerm ?? "monthly");
 
   async function submit() {
+    if (busy) return;
     setError(null);
     if (!editing && mode === "register" && !name.trim()) { fail("Student name is required."); return; }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(f.startDate)) { fail("Choose a start date."); return; }
@@ -124,10 +135,12 @@ export default function EnrolmentForm({
           instrument: f.instrument || null, teacherId: f.teacherId,
           attendanceBased: f.attendanceBased,
           ...buildSchedulePatch(enrolment, schedule, f.scheduleEffectiveFrom, { finalizedMonths }),
-          ...buildBillingPatch(enrolment, { billingTerm: f.billingTerm, termEffectiveFrom: f.termEffectiveFrom }),
-          ...buildRatePatch(enrolment, {
-            syllabus: f.syllabus, grade: f.grade, feeAmount: f.feeAmount, commissionPct: f.commissionPct,
-            effectiveFrom: f.effectiveFrom, onlyThisMonth: f.onlyThisMonth, finalizedMonths,
+          ...(isProgram ? {} : {
+            ...buildBillingPatch(enrolment, { billingTerm: f.billingTerm, termEffectiveFrom: f.termEffectiveFrom }),
+            ...buildRatePatch(enrolment, {
+              syllabus: f.syllabus, grade: f.grade, feeAmount: f.feeAmount, commissionPct: f.commissionPct,
+              effectiveFrom: f.effectiveFrom, onlyThisMonth: f.onlyThisMonth, finalizedMonths,
+            }),
           }),
         };
         if (f.startDate !== enrolment.startDate) {
@@ -144,10 +157,10 @@ export default function EnrolmentForm({
         const form = {
           instrument: f.instrument, syllabus: f.syllabus, grade: f.grade, teacherId: f.teacherId,
           attendanceBased: f.attendanceBased, schedule, billingTerm: f.billingTerm, startDate: f.startDate,
-          feeAmount: f.feeAmount, commissionPct: f.commissionPct,
+          feeAmount: f.feeAmount, commissionPct: f.commissionPct, ...(program ? programFields(program) : {}),
         };
         if (mode === "register") await actions.registerStudent({ student: { name, phone }, enrolment: form, depositAmount: depositValue, collectNow });
-        else await actions.addEnrolment({ studentId: student.id, enrolment: form, depositAmount: depositValue, collectNow });
+        else await actions.addEnrolment({ studentId: student.id, enrolment: form, depositAmount: depositValue, collectNow, endsProgram });
       }
       setDirty?.(false);
       onDone?.();
@@ -173,7 +186,8 @@ export default function EnrolmentForm({
             <Inp T={T} label="Full Name" value={name} onChange={e => { setDirty?.(true); setName(e.target.value); }} />
             <Inp T={T} label="Phone (optional)" value={phone} onChange={e => { setDirty?.(true); setPhone(e.target.value); }} />
           </div>
-        ) : <div style={hint}>{editing ? "Editing this instrument's enrolment." : "Adding another instrument for this student."}</div>}
+        ) : <div style={hint}>{editing ? "Editing this instrument's enrolment." : endsProgram ? `Continuing after the ${endsProgram.programName} program, with the same teacher and class time (change them if needed). Choose the grade, fee and deposit below. The program is kept only as a record.` : "Adding another instrument for this student."}</div>}
+        {program && <div style={hint}>Program: <span style={{ color: T.text }}>{program.name}</span> · {program.lessons} lessons · RM {program.price} paid once. No deposit.</div>}
         <Inp T={T} label="Start date (no lessons before this day)" type="date" value={f.startDate} onChange={e => set("startDate", e.target.value)} />
       </Step>
 
@@ -216,7 +230,7 @@ export default function EnrolmentForm({
         )}
       </Step>
 
-      <Step T={T} n={3} title="Grade, fee & commission">
+      {!isProgram && <Step T={T} n={3} title="Grade, fee & commission">
         <div style={row}>
           <Sel T={T} label="Syllabus" value={f.syllabus} onChange={e => { set("syllabus", e.target.value); set("grade", gradesFor(e.target.value)[0]); }}>
             {SYLLABI.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
@@ -247,18 +261,18 @@ export default function EnrolmentForm({
           <Checkbox T={T} label="Attendance-based fee (prorated by classes attended)" checked={f.attendanceBased} onChange={() => set("attendanceBased", !f.attendanceBased)} />
         </div>
         <div style={hint}>Collected fees keep the amount and rate they were collected at.</div>
-      </Step>
+      </Step>}
 
-      {!editing && (
+      {!editing && !isProgram && (
         <Step T={T} n={4} title="Registration deposit">
           <Inp T={T} label="Deposit (RM)" type="number" min={0}
             value={depositValue} onChange={e => { setDirty?.(true); setDepositInput(e.target.value); }} />
           <Checkbox T={T} label="Deposit received now (registration is complete once collected)" checked={collectNow} onChange={() => setCollectNow(c => !c)} />
-          <div style={hint}>Not refundable. Kept as a liability and used for the final month's fee when this enrolment stops.</div>
+          <div style={hint}>Starts as the monthly fee (RM {defaultDeposit}) and follows it until you type a different amount. Not refundable. Kept as a liability and used for the final month's fee when this enrolment stops.</div>
         </Step>
       )}
 
-      {editing && deposit && (
+      {editing && !isProgram && deposit && (
         <Step T={T} n={4} title="Deposit">
           {depositEditable ? (
             <>
@@ -299,7 +313,7 @@ export default function EnrolmentForm({
       <div style={{ display: "flex", justifyContent: "flex-end", gap: 9 }}>
         <Btn T={T} variant="ghost" onClick={onCancel}>Cancel</Btn>
         <Btn T={T} disabled={busy || noInstruments || conflicts.length > 0} onClick={rateChanged || termChanged || slotChanged ? () => setConfirmDates(true) : submit}>
-          {busy ? "Saving…" : mode === "register" ? "Register Student" : mode === "add" ? "Add Instrument" : "Save Changes"}
+          {busy ? "Saving…" : program ? "Sign Up" : endsProgram ? "Continue as Monthly" : mode === "register" ? "Register Student" : mode === "add" ? "Add Enrolment" : "Save Changes"}
         </Btn>
       </div>
     </div>

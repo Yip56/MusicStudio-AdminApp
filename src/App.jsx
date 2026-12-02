@@ -9,6 +9,8 @@ import { useClassDeferrals } from "./hooks/useClassDeferrals.js";
 import { useStudio } from "./hooks/useStudio.js";
 import { getTokens } from "./utils/tokens.js";
 import { diffFields } from "./domain/audit.js";
+import { cleanPermissions } from "./domain/roles.js";
+import { useCollection } from "./hooks/useCollection.js";
 import { getInstruments } from "./domain/instruments.js";
 import { checkGradeRequestLimit, validateGradeResolution, buildGradeReply } from "./domain/gradeRequests.js";
 
@@ -23,6 +25,8 @@ import ProductsView   from "./views/ProductsView.jsx";
 import DiscountsView  from "./views/DiscountsView.jsx";
 import ArchiveView    from "./views/ArchiveView.jsx";
 import ActivityLogView from "./views/ActivityLogView.jsx";
+import ProgramsView    from "./views/ProgramsView.jsx";
+import RolesView       from "./views/RolesView.jsx";
 import UserManagement from "./views/UserManagement.jsx";
 import Login          from "./views/Login.jsx";
 import AccessDenied   from "./views/AccessDenied.jsx";
@@ -36,15 +40,17 @@ const ALL_NAV = [
   { id: "students",  label: "Students",      icon: "♪", roles: ["teacher", "admin", "sysadmin"] },
   { id: "payroll",   label: "Payroll",       icon: "₿", roles: ["admin", "sysadmin"] },
   { id: "discounts", label: "Discounts",     icon: "%", roles: ["admin", "sysadmin"] },
+  { id: "programs",  label: "Programs",      icon: "◇", roles: ["admin", "sysadmin"] },
   { id: "grades",    label: "Grades & Fees", icon: "★", roles: ["admin", "sysadmin"] },
   { id: "rooms",     label: "Rooms",         icon: "⊞", roles: ["admin", "sysadmin"] },
   { id: "products",  label: "Products",      icon: "▣", roles: ["admin", "sysadmin"] },
   { id: "archive",   label: "Archive",       icon: "▤", roles: ["teacher", "admin", "sysadmin"] },
   { id: "activity",  label: "Activity Log",  icon: "≡", roles: ["admin", "sysadmin"] },
+  { id: "roles",     label: "Roles",         icon: "◐", roles: ["sysadmin"] },
   { id: "users",     label: "User Mgmt",     icon: "⚙", roles: ["sysadmin"] },
 ];
 
-const NAV_GROUP_IDS = ["discounts", "grades", "rooms", "archive", "activity", "users"]; // collapsed under one desktop sidebar toggle
+const NAV_GROUP_IDS = ["discounts", "programs", "grades", "rooms", "archive", "activity", "roles", "users"]; // collapsed under one desktop sidebar toggle
 
 const MOBILE_PRIMARY = 4; // number of nav items shown in the floating tab bar before "More"
 
@@ -64,6 +70,7 @@ export default function App() {
   const [profileOpen,       setProfileOpen]       = useState(false);
   const [paletteOpen,       setPaletteOpen]       = useState(false);
   const [focusStudentId,    setFocusStudentId]    = useState(null);
+  const [focusDate,         setFocusDate]         = useState(null);   // a date the Calendar should open on
   const [intent,            setIntent]            = useState(null);   // quick-search target: { page, id, open, arg, nonce }
   const [dirty,             setDirty]             = useState(false);
   const [pendingNav,        setPendingNav]        = useState(null);
@@ -74,7 +81,11 @@ export default function App() {
   const feesBaseline = useRef({ fees: {}, contemporaryFees: {} });
   // role is only set once the users/{uid} doc is read or the invite claimed — Firestore rules require that doc
   const signedIn = !!user && !!role && role !== "denied" && !loading;
-  const { deferrals, addDeferral, removeDeferral, updateDeferralStatus } = useClassDeferrals(signedIn);
+  // Custom roles (sysadmin-made): which pages the signed-in custom account may open, and at what level
+  const roles       = useCollection("roles", signedIn);
+  const customRole  = role === "custom" ? roles.items.find(r => r.id === firestoreUser?.customRoleId) : null;
+  const perms       = cleanPermissions(customRole?.permissions);
+  const { deferrals, addDeferral, removeDeferral, updateDeferralStatus } = useClassDeferrals(signedIn && (role !== "custom" || !!(perms.calendar || perms.students)));
   const currentUser = user ? {
     uid:         user.uid,
     role,
@@ -85,8 +96,8 @@ export default function App() {
   } : null;
 
   // All studio data (students, enrolments, deposits, teachers, rooms, attendance…) lives in Firestore
-  const studio = useStudio({ enabled: signedIn, actor: currentUser, fees, contemporaryFees });
-  const { students, enrolments, deposits, teachers, rooms, products, attendance, remarks, oneOffSessions, discounts,
+  const studio = useStudio({ enabled: signedIn, actor: currentUser, fees, contemporaryFees, perms, deferrals });
+  const { students, enrolments, deposits, teachers, rooms, products, attendance, remarks, oneOffSessions, discounts, programs,
           monthSnapshots, monthRevisions, adminFlatFee, instruments, tables, calendar, actions, log } = studio;
 
   // App stays mounted across sign-out / switch account, so drop the previous person's page and open panels
@@ -177,10 +188,10 @@ export default function App() {
 
   if (!user)            return <Login onSignIn={signInWithGoogle} error={authError} />;
   if (role === "denied") return <AccessDenied email={user.email} onSignOut={signOut} />;
-  if (!feesLoaded || !studio.loaded) return spinner;
+  if (!feesLoaded || !studio.loaded || (role === "custom" && !roles.loaded)) return spinner;
 
   // ── Derived state ────────────────────────────────────────────────────────────
-  const nav          = ALL_NAV.filter(n => n.roles.includes(role));
+  const nav          = ALL_NAV.filter(n => role === "custom" ? !!perms[n.id] : n.roles.includes(role));
   const effectiveView = (view && (nav.some(n => n.id === view) || view === "payout_preview")) ? view : nav[0]?.id;
 
   const groupItems = nav.filter(n => NAV_GROUP_IDS.includes(n.id));
@@ -290,17 +301,18 @@ export default function App() {
 
   // ── Shared props ─────────────────────────────────────────────────────────────
   const shared = {
-    students, enrolments, deposits, teachers, rooms, products, attendance, remarks, oneOffSessions, discounts,
+    students, enrolments, deposits, teachers, rooms, products, attendance, remarks, oneOffSessions, discounts, programs,
     monthSnapshots, monthRevisions, adminFlatFee, instruments, tables, calendar, actions, log,
     fees,     setFees,
     contemporaryFees, setContemporaryFees,
-    deferrals, addDeferral, removeDeferral, updateDeferralStatus,
+    deferrals, addDeferral, removeDeferral, updateDeferralStatus, roles: roles.items,
     saveFees,
     T,
     currentUser,
     isMobile,
     setDirty,
     goTo: navigateTo,
+    goToDate: date => { setFocusDate(date); navigateTo("calendar"); },
     intent,
   };
 
@@ -311,15 +323,17 @@ export default function App() {
 
   const views = {
     dashboard:      <Dashboard    {...shared} />,
-    calendar:       <CalendarView {...shared} sendClashRequest={sendClashRequest} />,
+    calendar:       <CalendarView {...shared} sendClashRequest={sendClashRequest} focusDate={focusDate} onFocusHandled={() => setFocusDate(null)} />,
     students:       <Students     {...shared} sendGradeRequest={sendGradeRequest} focusStudentId={focusStudentId} onFocusHandled={() => setFocusStudentId(null)} />,
     payroll:        <Payroll      {...shared} openPayoutPreview={openPayoutPreview} />,
     discounts:      <DiscountsView {...shared} />,
-    grades:         <GradesAndFees {...shared} />,
+    programs:       <ProgramsView {...shared} />,
+    grades:         <GradesAndFees {...shared} readOnly={role === "custom" && perms.grades !== "manage"} />,
     rooms:          <RoomsView    {...shared} />,
-    products:       <ProductsView {...shared} />,
+    products:       <ProductsView {...shared} readOnly={role === "custom" && perms.products !== "manage"} />,
     archive:        <ArchiveView  {...shared} />,
     activity:       <ActivityLogView {...shared} />,
+    roles:          <RolesView {...shared} />,
     users:          <UserManagement {...shared} />,
     payout_preview: payoutPreviewCtx
       ? <PayoutPreview

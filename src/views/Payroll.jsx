@@ -6,6 +6,7 @@ import { toSnapshotRow, totalsForRows, summariseMonth, snapshotRowToDisplay, che
 import { calcDiscountAmount, isDiscountActiveFor, TERM_LABEL } from "../domain/billing.js";
 import { summariseDeposits } from "../domain/deposits.js";
 import { addMonths, ymKey, formatYM, formatYMLong } from "../domain/time.js";
+import { programPayroll } from "../domain/programs.js";
 import { usePayrollMonth } from "../hooks/usePayrollMonth.js";
 
 const errBox = { fontSize: 12, color: "#FF5A65", background: "rgba(255,90,101,0.08)", border: "0.6px solid rgba(255,90,101,0.35)", borderRadius: 6, padding: "8px 11px", lineHeight: 1.6 };
@@ -724,6 +725,31 @@ export default function Payroll({
     </Modal>
   );
 
+  // Program lump sums count in the sign-up month; listed per teacher, apart from the monthly fees above
+  const programGroups = isElevated ? programPayroll(enrolments, yearMonth) : [];
+  const programSection = programGroups.length > 0 && (
+    <Card T={T} style={{ marginBottom: 14, padding: isMobile ? 14 : "14px 16px", border: `0.6px solid ${T.border2}`, borderRadius: 12 }}>
+      <SectionTitle T={T}>Programs · {monthName}</SectionTitle>
+      {programGroups.map(g => (
+        <div key={g.teacherId} style={{ marginTop: 12 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: T.text }}>{teachers.find(t => t.id === g.teacherId)?.name ?? "Unknown teacher"}</div>
+          {g.enrolments.map(e => (
+            <div key={e.id} style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 12, padding: "6px 0", borderBottom: `0.6px solid ${T.border}` }}>
+              <span style={{ color: T.textSub }}>{studentName(e.studentId)} · {e.programName}</span>
+              <span style={{ color: T.text }}>{rm(e.programPrice)}</span>
+            </div>
+          ))}
+          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, fontWeight: 700, paddingTop: 6, color: T.text }}>
+            <span>{g.enrolments.length} student{g.enrolments.length === 1 ? "" : "s"}</span><span>{rm(g.total)}</span>
+          </div>
+        </div>
+      ))}
+      <div style={{ display: "flex", justifyContent: "space-between", marginTop: 14, paddingTop: 10, borderTop: `0.6px solid ${T.border2}`, fontSize: 13, fontWeight: 800, color: MONEY.green }}>
+        <span>All programs</span><span>{rm(programGroups.reduce((s, g) => s + g.total, 0))}</span>
+      </div>
+    </Card>
+  );
+
   const errorBar = error && !teacherModal && !discountFor && !finalizeOpen && <ShakeBox shake={errShake} style={{ ...errBox, marginBottom: 14 }}>{error}</ShakeBox>;
 
   // ── mobile ─────────────────────────────────────────────────────────────────
@@ -749,6 +775,7 @@ export default function Payroll({
             </div>
           </Card>
         ))}
+        {programSection}
         {teacherDetailModal}{teacherForm}{discountModal}{finalizeModal}{testModal}
       </div>
     );
@@ -775,6 +802,7 @@ export default function Payroll({
           {teacherHeader(row)}
         </Card>
       ))}
+      {programSection}
 
       {teacherDetailModal}{teacherForm}{discountModal}{finalizeModal}{testModal}
     </div>

@@ -8,7 +8,7 @@ import { getInstruments, canDeleteInstrument, INSTRUMENT_IN_USE_MESSAGE } from "
 const DURATIONS = ["30", "45", "60"];
 const DEFAULT_CLASSICAL_ROW = { "30": 0, "45": 0, "60": 0 };
 
-export default function GradesAndFees({ fees, setFees, contemporaryFees, setContemporaryFees, saveFees, teachers = [], enrolments = [], students = [], T, isMobile, setDirty, intent }) {
+export default function GradesAndFees({ fees, setFees, contemporaryFees, setContemporaryFees, saveFees, teachers = [], enrolments = [], students = [], T, isMobile, setDirty, intent, readOnly = false }) {
   const [syllabus,      setSyllabus]      = useState("classical");
   const [feeInst,       setFeeInst]       = useState(() => getInstruments(fees, contemporaryFees)[0] ?? "");
   const [saveStatus,    setSaveStatus]    = useState("idle");   // idle | saving | saved | error
@@ -220,7 +220,7 @@ export default function GradesAndFees({ fees, setFees, contemporaryFees, setCont
                     <div style={{ display: "inline-flex", alignItems: "center", gap: 4, justifyContent: "flex-end" }}>
                       <span style={{ fontSize: 11, color: T.muted }}>RM</span>
                       <input
-                        type="number"
+                        type="number" readOnly={readOnly}
                         value={feeSrc[activeInst]?.[grade]?.[d] ?? 0}
                         onChange={e => onChange(grade, d, e.target.value)}
                         style={{
@@ -253,10 +253,12 @@ export default function GradesAndFees({ fees, setFees, contemporaryFees, setCont
           <Btn T={T} data-search="grades.classical" variant={syllabus === "classical"    ? "primary" : "ghost"} style={isMobile ? { padding: "7px 12px", fontSize: 12 } : {}} onClick={() => setSyllabus("classical")}>Classical</Btn>
           <Btn T={T} data-search="grades.contemporary" variant={syllabus === "contemporary" ? "primary" : "ghost"} style={isMobile ? { padding: "7px 12px", fontSize: 12 } : {}} onClick={() => setSyllabus("contemporary")}>Contemporary</Btn>
           <Btn T={T} data-search="grades.both" variant={syllabus === "both"         ? "primary" : "ghost"} style={isMobile ? { padding: "7px 12px", fontSize: 12 } : {}} onClick={() => setSyllabus("both")}>Both</Btn>
+          {!readOnly && <>
           <div style={{ width: 1, height: 24, background: T.border2, margin: "0 4px" }} />
           <Btn T={T} data-search="grades.save" variant={saveBtnVariant} disabled={saveStatus === "saving"} style={isMobile ? { padding: "7px 14px", fontSize: 12 } : {}} onClick={handleSave}>
             {saveLabel}
           </Btn>
+          </>}
         </div>
       </div>
 
@@ -266,6 +268,7 @@ export default function GradesAndFees({ fees, setFees, contemporaryFees, setCont
         <Btn T={T} data-search="grades.template" variant="ghost" style={{ fontSize: 12, padding: "6px 12px", gap: 5, display: "inline-flex", alignItems: "center", color: T.text }} onClick={downloadTemplate}>
           <DownloadIcon /> Download Template
         </Btn>
+        {!readOnly && <>
         <Btn T={T} data-search="grades.import"
           variant={importStatus === "error" ? "danger" : "ghost"}
           disabled={importStatus === "importing"}
@@ -284,6 +287,7 @@ export default function GradesAndFees({ fees, setFees, contemporaryFees, setCont
           style={{ display: "none" }}
           onChange={handleImportFile}
         />
+        </>}
         {importStatus === "imported" && (
           <span style={{ fontSize: 11, color: "#14CA74" }}>
             Review the values below, then click Save Changes to publish.
@@ -320,7 +324,7 @@ export default function GradesAndFees({ fees, setFees, contemporaryFees, setCont
             <Btn T={T} variant="ghost"   style={{ fontSize: 12, padding: "6px 10px" }} onClick={() => { setAddingInst(false); setNewInstName(""); }}>Cancel</Btn>
           </div>
         ) : (
-          <Btn T={T} data-search="grades.add-instrument" variant="ghost"
+          !readOnly && <Btn T={T} data-search="grades.add-instrument" variant="ghost"
             style={{ fontSize: 12, padding: "6px 10px", color: T.muted }}
             onClick={() => setAddingInst(true)}>
             + Add
@@ -328,7 +332,7 @@ export default function GradesAndFees({ fees, setFees, contemporaryFees, setCont
         )}
 
         {/* Remove current instrument — pushed to right */}
-        {instruments.length > 0 && !addingInst && (
+        {!readOnly && instruments.length > 0 && !addingInst && (
           <Btn T={T} data-search="grades.remove" variant="danger"
             style={{ marginLeft: "auto", fontSize: 12, padding: "6px 12px" }}
             onClick={requestRemove}>
@@ -396,7 +400,7 @@ export default function GradesAndFees({ fees, setFees, contemporaryFees, setCont
       </Card>}
 
       <p style={{ fontSize: 11, color: T.muted, marginTop: 10 }}>
-        Changes are not published until you click Save Changes. Saved data syncs to the public fees page immediately.
+        {readOnly ? "You have view-only access to this page." : "Changes are not published until you click Save Changes. Saved data syncs to the public fees page immediately."}
       </p>
     </div>
   );

@@ -90,6 +90,8 @@ functions/index.js           getPublicFees
 | `sysadmin` | Everything | Admin + user accounts + **revising finalized months** |
 | `denied` | Access Denied | No `users` doc for this Google account |
 
+**Custom roles (sysadmin → Roles page):** a role is `roles/{id} { name, permissions: { <page>: "view"|"manage" } }`; an account gets one via User Mgmt → Role → *Custom role* (`users/{uid}.role = "custom"` + `customRoleId`, copied from the invite). Custom accounts are **not staff**: `useStudio` only subscribes to the collections their pages need, the nav shows only their pages, and `firestore.rules`/`storage.rules` enforce it (`customCan(page, levels)`). View-only pages get `readOnly`. Teacher/admin/sysadmin stay fixed. Pages a custom role can be given are listed in `domain/roles.js` `ASSIGNABLE_PAGES` (now **Calendar** and **Students** — read-only, whole studio, no phone/notes/fees/deposits/remarks, no attendance or booking — plus **Products** and **Grades & Fees**, which also offer *manage*; each page lists its allowed `levels`); to add a page, add it there **and** give its collections a `customCan` rule (and make the view honour `readOnly`). Deleting a role is blocked while an account/invite uses it. **Deploy `firestore.rules` and `storage.rules` before using this.**
+
 **Admin who also teaches:** an admin/sysadmin account may carry a teacher profile (`teacherId`; User Mgmt → "Also a teacher", on create or edit). Role stays admin: full access, no grade/clash *requests* (grade edits are direct; a room clash is a hard block telling them to move/remove the other class first), may collect fees and approve anything including their own items. The profile adds them to teacher pickers and Payroll, a "My classes only" toggle on Calendar and "My students only" chip on Students, and they receive clash requests addressed to their classes (`useNotifications`). Unticking unlinks the profile (it stays as a teacher row).
 
 Auth gate order in App.jsx: **spinner → Login → AccessDenied → (spinner until fees + studio data load) → main app**.
@@ -114,6 +116,8 @@ Teachers don't subscribe to admin-only collections (`deposits`, `discounts`, `mo
 | `month_snapshots/{YYYY-MM}` | Immutable finalized month. Create once; no update/delete. |
 | `month_revisions/{id}` | Corrections to a finalized month. Sysadmin create; append-only. |
 | `discounts/{id}` | Promotions. Admin only. |
+| `programs/{id}` | Programs `{ name, description, lessons, price }` (admin only; Programs page). |
+| `roles/{id}` | Custom roles `{ name, permissions }` (see Roles & Access). Any signed-in account reads; sysadmin writes. |
 | `settings/studio` | `{ adminFlatFee }` |
 | `activity_log/{id}` | Append-only audit trail; admin read. |
 
@@ -160,6 +164,9 @@ v7 originally planned a "grade lock"; it was **replaced by Finalize Month**. Gra
 
 ## Dated rates (`domain/billing.js`)
 `enrolment.rateHistory [{from "YYYY-MM", syllabus, grade, fee|null, commissionPct|null}]` records grade/syllabus, fee override and commission **per month**. The top-level `grade/syllabus/feeOverride/commissionPct` mirror the latest entry. No history ⇒ synthesised from the top-level fields (no migration). Read with `ratesForMonth(e, ym)`; write only via `buildRatePatch` (EnrolmentForm "Takes effect from" month, past months allowed, finalized months rejected, optional "only that month"). Lesson length (schedule.duration) and teacher are **not** dated.
+
+## Programs (`domain/programs.js`)
+A program = N lessons for one lump-sum price, for new students. Sign-up (Students → + Program Sign-up) creates an ordinary enrolment carrying `programId/programName/programLessons/programPrice` (copied, so editing the program later changes nothing), with **no grade, fee, billing term or deposit**. Only **Present** lessons count (`programProgress`). When all are attended, Students shows **Continue as monthly**: the normal Add-instrument form for the same student (grade/fee/deposit filled by the admin) and, on save, the program enrolment ends on its last attended date (`useStudio.addEnrolment({ endsProgram })`). **End program** ends it without continuing. Program enrolments are skipped by `buildMonthRows`; Payroll lists them in a separate **Programs** section per teacher (`programPayroll`): the whole price counts in the sign-up month, no commission split yet, no collected tracking. **Deploy `firestore.rules`** (new `programs` collection).
 
 ## Commission snapshot rule
 Rate = `enrolment.commissionPct ?? teacher.commissionPct ?? 60` (`resolveCommissionPct`). **When a fee is marked collected, `snap` is written to the ledger entry** (`periodFee, discountAmount, commissionPct, adminFlatFee, term, periodMonths, periodStart` via `buildCollectionSnapshot`). `buildEnrolmentRow` reads `snap` for collected fees, so later fee/grade/discount/commission/teacher-default edits never change a collected fee or past commission. Un-collecting clears `snap`.
@@ -224,7 +231,7 @@ Held deposits = **liability** (`summariseDeposits().liability`, shown on Dashboa
 2. **Grades & Fees** → `+ Add` each instrument, fill fees (or import the Excel template), **Save Changes**.
 3. **Rooms** → add rooms and tick every instrument each room can host.
 4. **User Mgmt → Teacher**: name, Gmail, instruments, default commission %. This creates the invite **and** the teacher profile; everyone with the Teacher role is a teacher in every picker and in Payroll. (Payroll has no Add Teacher button; it only edits/removes.)
-5. **Students → + Register Student**: name, instrument, grade, teacher, weekly slot, term, optional fee/commission override, and the **deposit** (default = first month's fee; tick "received now" once paid). Add a second instrument with **+ Instrument** on the student's row.
+5. **Students → + Register Student**: name, instrument, grade, teacher, weekly slot, term, optional fee/commission override, and the **deposit** (default = first month's fee; tick "received now" once paid). Add another instrument with **+ New enrolment** on the student's row.
 
 ### Add a user account (teacher / admin / sysadmin)
 1. Sysadmin → **User Mgmt** → pick Role; fill name + Gmail (teachers: instruments + default commission).

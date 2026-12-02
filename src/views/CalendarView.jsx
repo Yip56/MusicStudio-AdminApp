@@ -1,15 +1,15 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { Btn, Badge, Card, SectionTitle, Sel, Inp, Modal, ShakeBox, scrimClick } from "../components/UI.jsx";
 import TimeSelect from "../components/TimeSelect.jsx";
 import RemarkField from "../components/RemarkField.jsx";
 import { fmtDate, uid } from "../utils/helpers.js";
-import { getMergedSessionsForDate, getHolidayName, getFifthWeekEnrolments, roomSupportsInstrument, defaultMakeupSlot, findMakeupConflicts } from "../domain/enrolments.js";
+import { getMergedSessionsForDate, isEnrolmentActiveOn, getHolidayName, getFifthWeekEnrolments, roomSupportsInstrument, defaultMakeupSlot, findMakeupConflicts } from "../domain/enrolments.js";
 import { dayStatus, fifthKey, listCalendarDays } from "../domain/calendar.js";
 import { timesOverlap, toMinutes, addMinutes } from "../domain/time.js";
 import { TODAY, STATUS_META } from "../data/seed.js";
 
 // ─── Session Card — click to open attendance popup ────────────────────────────
-function SessionCard({ sess, student, enrolment, teacher, room, onStatusChange, onScheduleMakeup, onRemoveDeferral, onDeleteSession, getSessionsOn, remark, onSaveRemark, T, currentUser }) {
+function SessionCard({ multi = false, sess, student, enrolment, teacher, room, onStatusChange, onScheduleMakeup, onRemoveDeferral, onDeleteSession, getSessionsOn, remark, onSaveRemark, T, currentUser }) {
   const defaultDefer = (() => {
     const d = new Date(sess.date + "T00:00:00");
     d.setDate(d.getDate() + 7);
@@ -35,7 +35,7 @@ function SessionCard({ sess, student, enrolment, teacher, room, onStatusChange, 
   const isOwnSession  = !currentUser || currentUser.role !== "teacher" || sess.teacherId === currentUser.teacherId;
   const highlightOwn  = isOwnSession && currentUser?.role === "teacher";
   const displayName   = isOwnSession ? (student?.name ?? "—") : "Occupied";
-  const canMarkAttend = isOwnSession && currentUser?.role !== undefined;
+  const canMarkAttend = isOwnSession && currentUser?.role !== undefined && currentUser.role !== "custom"; // custom role is read-only
 
   function tryClose() {
     setModalOpen(false);
@@ -86,16 +86,23 @@ function SessionCard({ sess, student, enrolment, teacher, room, onStatusChange, 
         style={{
           background: T.panel,
           // A teacher's own classes get an accent outline so they stand out from other teachers' bookings.
-          border: sess.isDeferred ? `1px solid ${T.border}` : highlightOwn ? `1.5px solid ${T.accent}` : `1px solid ${roomColor}40`,
-          borderRadius: 10, padding: sess.isDeferred ? "6px 12px" : "10px 12px",
+          border: sess.isDeferred || sess.isProgramEnded ? `1px solid ${T.border}` : highlightOwn ? `1.5px solid ${T.accent}` : `1px solid ${roomColor}40`,
+          borderRadius: 10, padding: sess.isDeferred || sess.isProgramEnded ? "6px 12px" : "10px 12px",
           cursor: canMarkAttend ? "pointer" : "default",
           // Already marked present/absent: fade the whole card a little, colours unchanged
           opacity: sess.status === "pending_approval" ? 0.75 : marked ? 0.75 : 1,
         }}
       >
-        {sess.isDeferred ? (
+        {sess.isProgramEnded ? (
+          // The program was ended before this lesson: it no longer takes the slot, so it shrinks like a deferred class
+          <div title="Program ended — this lesson is not held" style={{ display:"flex", alignItems:"center", gap:6, minWidth:0, opacity:0.5, filter:"saturate(0.3)" }}>
+            <span style={{ fontSize:10, fontWeight:700, color:T.muted, flexShrink:0, textDecoration:"line-through" }}>{sess.startTime}</span>
+            <span style={{ fontSize:11, color:T.muted, flex:1, minWidth:0, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{displayName}</span>
+            <span style={{ fontSize:9, color:T.muted, flexShrink:0 }}>Program ended</span>
+          </div>
+        ) : sess.isDeferred ? (
           // Deferred class: one muted line (the make-up is where the class really happens). Click still opens it to undo.
-          <div title={`Deferred — make-up on ${sess.makeupDate}`} style={{ display:"flex", alignItems:"center", gap:6, minWidth:0, opacity:0.5, filter:"saturate(0.3)" }}>
+          <div title={`Deferred to ${sess.makeupDate}`} style={{ display:"flex", alignItems:"center", gap:6, minWidth:0, opacity:0.5, filter:"saturate(0.3)" }}>
             <span style={{ fontSize:10, fontWeight:700, color:T.muted, flexShrink:0, textDecoration:"line-through" }}>{sess.startTime}</span>
             <span style={{ fontSize:11, color:T.muted, flex:1, minWidth:0, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{displayName}</span>
             <span style={{ fontSize:9, color:T.muted, flexShrink:0 }}>Deferred → {sess.makeupDate}</span>
@@ -106,7 +113,7 @@ function SessionCard({ sess, student, enrolment, teacher, room, onStatusChange, 
           <div style={{ display:"flex", alignItems:"center", gap:5 }}>
             {sess.isMakeup && (
               <span style={{ fontSize:9, background:"rgba(154,145,251,0.2)", color:"#9A91FB", borderRadius:2, padding:"1px 5px", border:"0.6px solid rgba(154,145,251,0.3)" }}>
-                Makeup · from {sess.originalDate}
+                Deferred · from {sess.originalDate}
               </span>
             )}
             {isOwnSession && (sess.status !== "pending"
@@ -117,6 +124,8 @@ function SessionCard({ sess, student, enrolment, teacher, room, onStatusChange, 
         </div>
         <div style={{ fontSize:12, fontWeight:600, color:isOwnSession ? T.text : T.muted, marginBottom:2 }}>
           {displayName}{isOwnSession && enrolment?.instrument && <span style={{ fontWeight:500, color:roomColor }}> · {enrolment.instrument}</span>}
+          {/* a student with several classes: say which one this card is for */}
+          {isOwnSession && multi && enrolment && <span style={{ fontWeight:500, color:"#9A91FB" }}> · {enrolment.programName ?? "Monthly"}</span>}
         </div>
         {isOwnSession && <div style={{ fontSize:11, color:T.muted }}>{teacher?.name ?? "—"}</div>}
         {remark?.text && isOwnSession && (
@@ -151,19 +160,25 @@ function SessionCard({ sess, student, enrolment, teacher, room, onStatusChange, 
             </div>
 
             {/* Current status */}
-            <div style={{ display:"flex", alignItems:"center", gap:6, marginBottom:12, fontSize:11, color:T.muted }}>
-              Status: <Badge label={sm.label} color={sm.color} bg={sm.bg} />
-            </div>
+            {sess.isProgramEnded ? (
+              <div style={{ background:T.dim, border:`0.6px solid ${T.border2}`, borderRadius:7, padding:"8px 10px", marginBottom:10, fontSize:11, color:T.muted, lineHeight:1.6 }}>
+                The {enrolment?.programName} program was ended, so this lesson is not held. Nothing to mark.
+              </div>
+            ) : (
+              <div style={{ display:"flex", alignItems:"center", gap:6, marginBottom:12, fontSize:11, color:T.muted }}>
+                Status: <Badge label={sm.label} color={sm.color} bg={sm.bg} />
+              </div>
+            )}
 
             {/* Deferred class info */}
             {sess.isDeferred && (
               <div style={{ background:"rgba(154,145,251,0.1)", border:"0.6px solid rgba(154,145,251,0.35)", borderRadius:7, padding:"8px 10px", marginBottom:10, fontSize:11, color:"#9A91FB" }}>
-                Makeup scheduled for <strong>{sess.makeupDate}</strong>
+                Deferred to <strong>{sess.makeupDate}</strong>
               </div>
             )}
 
             {/* Present / Absent — hidden for deferred sessions */}
-            {!sess.isDeferred && (
+            {!sess.isDeferred && !sess.isProgramEnded && (
               <div style={{ display:"flex", gap:8, marginBottom:10 }}>
                 {[["present","Present"],["absent","Absent"]].map(([key,label]) => {
                   const meta = STATUS_META[key];
@@ -182,12 +197,12 @@ function SessionCard({ sess, student, enrolment, teacher, room, onStatusChange, 
             )}
 
             {/* Remarks — under attendance; this lesson/date only */}
-            {!sess.isDeferred && (
+            {!sess.isDeferred && !sess.isProgramEnded && (
               <RemarkField sess={sess} remark={remark} canEdit={isOwnSession} onSave={onSaveRemark} T={T} />
             )}
 
-            {/* Remove Deferral — only on the original deferred session */}
-            {sess.isDeferred && (
+            {/* Remove Deferral — on the original deferred session, on the deferred-to class card */}
+            {(sess.isDeferred || sess.isMakeup) && (
               <button
                 onClick={() => { onRemoveDeferral(sess.deferralId); setModalOpen(false); }}
                 style={{
@@ -237,7 +252,7 @@ function SessionCard({ sess, student, enrolment, teacher, room, onStatusChange, 
             )}
 
             {/* Defer Class — only for non-attendance-based, non-makeup, non-already-deferred sessions */}
-            {!enrolment?.attendanceBased && !sess.isMakeup && !sess.isDeferred && (
+            {!enrolment?.attendanceBased && !sess.isMakeup && !sess.isDeferred && !sess.isProgramEnded && (
               <>
                 <button
                   onClick={() => setShowDefer(v => !v)}
@@ -255,7 +270,7 @@ function SessionCard({ sess, student, enrolment, teacher, room, onStatusChange, 
 
                 {showDefer && (
                   <div style={{ background:T.panel2, borderRadius:8, border:`0.6px solid ${T.border2}`, padding:12 }}>
-                    <div style={{ fontSize:10, color:"#9A91FB", fontWeight:600, marginBottom:8 }}>Makeup Date</div>
+                    <div style={{ fontSize:10, color:"#9A91FB", fontWeight:600, marginBottom:8 }}>Deferred Date</div>
 
                     <div style={{ display:"flex", gap:4, marginBottom:8 }}>
                       <input type="number" value={makeupYear} min={2020} max={2035}
@@ -284,7 +299,7 @@ function SessionCard({ sess, student, enrolment, teacher, room, onStatusChange, 
                       background:"#9A91FB", color:"#fff",
                       cursor: makeupError ? "not-allowed" : "pointer", opacity: makeupError ? 0.5 : 1,
                       fontFamily:"inherit", fontSize:12, fontWeight:700,
-                    }}>Schedule Makeup</button>
+                    }}>Schedule Deferral</button>
                   </div>
                 )}
               </>
@@ -301,12 +316,18 @@ export default function CalendarView({
   students, enrolments, teachers, rooms, attendance, remarks, calendar, actions,
   oneOffSessions,
   deferrals, addDeferral, removeDeferral, updateDeferralStatus,
-  T, currentUser, sendClashRequest, isMobile, setDirty,
+  T, currentUser, sendClashRequest, isMobile, setDirty, focusDate, onFocusHandled,
 }) {
   const today = new Date();
   const [selDate, setSelDate]   = useState(TODAY);
   const [calYear,  setCalYear]  = useState(today.getFullYear());
   const [calMonth, setCalMonth] = useState(today.getMonth());
+  // Another page asked to open the calendar on a particular day (e.g. Students → "Go to last lesson")
+  useEffect(() => {
+    if (!focusDate) return;
+    setSelDate(focusDate); setCalYear(Number(focusDate.slice(0, 4))); setCalMonth(Number(focusDate.slice(5, 7)) - 1);
+    onFocusHandled?.();
+  }, [focusDate]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   const [bookModal,     setBookModal]     = useState(null);
   const bookTimeSel = { background: T.input, border: `0.6px solid ${T.border2}`, borderRadius: 4, color: T.text, fontSize: 12, padding: "9px 10px", fontFamily: "inherit", outline: "none" };
@@ -370,6 +391,12 @@ export default function CalendarView({
     [deferrals, selDate, enrolments]
   );
 
+  // A lesson of a program that was ended on/before this date and never attended: it isn't held
+  const programEndedUnheld = sess => {
+    const e = enrolments.find(x => x.id === sess.enrolmentId);
+    return !!e?.programEnded && sess.status === "pending" && sess.date >= e.endDate;
+  };
+
   const combinedSessions = useMemo(() => {
     const all = [...allDaySessions, ...makeupSessions];
     return all.map(sess => {
@@ -379,10 +406,11 @@ export default function CalendarView({
         if (deferral) {
           return { ...sess, status: "deferred", isDeferred: true, deferralId: deferral.id, makeupDate: deferral.makeupDate };
         }
+        if (programEndedUnheld(sess)) return { ...sess, isProgramEnded: true };
       }
       return sess;
     });
-  }, [allDaySessions, makeupSessions, deferrals]);
+  }, [allDaySessions, makeupSessions, deferrals, enrolments]);
 
   const monthSessionCounts = useMemo(() => {
     const counts = {};
@@ -392,7 +420,8 @@ export default function CalendarView({
       const dt = `${year}-${String(month + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
       // Teachers see the badge count for their own classes only; the day view still shows every room's bookings.
       const mine = x => !mineOnly || x.teacherId === currentUser.teacherId;
-      counts[dt] = getMergedSessionsForDate(dt, enrolments, attendance, calendar).filter(mine).length
+      counts[dt] = getMergedSessionsForDate(dt, enrolments, attendance, calendar)
+        .filter(s => mine(s) && !(deferrals ?? []).some(d => d.enrolmentId === s.enrolmentId && d.originalDate === dt)).length // a deferred class counts on its make-up day, not here
         + (oneOffSessions ?? []).filter(s => s.date === dt && mine(s)).length
         + (deferrals ?? []).filter(d => d.makeupDate === dt && mine(d) && enrolments.some(e => e.id === d.enrolmentId)).length;
     }
@@ -412,6 +441,8 @@ export default function CalendarView({
     return set;
   }, [calYear, calMonth, enrolments, calendar, mineOnly, currentUser?.teacherId]);
 
+  // Does this student have more than one class running on the card's date?
+  const multiFor = sess => enrolments.filter(e => e.studentId === sess.studentId && isEnrolmentActiveOn(e, sess.date)).length > 1;
   const remarkFor = sess => (remarks ?? []).find(r => r.id === sess.id);
 
   function handleStatusChange(sess, status) {
@@ -429,7 +460,7 @@ export default function CalendarView({
   // Everything occupying a given date (used to block make-ups on taken slots). Deferred originals free their slot.
   function getSessionsOn(date) {
     const recurring = getMergedSessionsForDate(date, enrolments, attendance, calendar)
-      .filter(x => !(deferrals ?? []).some(d => d.enrolmentId === x.enrolmentId && d.originalDate === date));
+      .filter(x => !(deferrals ?? []).some(d => d.enrolmentId === x.enrolmentId && d.originalDate === date) && !programEndedUnheld(x));
     const makeups = (deferrals ?? [])
       .filter(d => d.makeupDate === date)
       .map(d => {
@@ -715,7 +746,7 @@ export default function CalendarView({
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
             {orphanSessions.map(sess => (
-              <SessionCard key={sess.id} sess={sess}
+              <SessionCard key={sess.id} multi={multiFor(sess)} sess={sess}
                 student={students.find(s => s.id === sess.studentId)}
                 enrolment={enrolments.find(e => e.id === sess.enrolmentId)}
                 teacher={teachers.find(t => t.id === sess.teacherId)}
@@ -759,7 +790,7 @@ export default function CalendarView({
                   const tc = teachers.find(t => t.id === sess.teacherId);
                   return (
                     <div key={sess.id}>
-                      <SessionCard sess={sess} student={st} enrolment={en} teacher={tc} room={room}
+                      <SessionCard multi={multiFor(sess)} sess={sess} student={st} enrolment={en} teacher={tc} room={room}
                         onStatusChange={handleStatusChange}
                         onScheduleMakeup={handleScheduleMakeup}
                         onRemoveDeferral={removeDeferral}
@@ -767,23 +798,16 @@ export default function CalendarView({
                         getSessionsOn={getSessionsOn}
                         remark={remarkFor(sess)} onSaveRemark={actions.setRemark}
                         T={T} currentUser={currentUser} />
-                      {sess.isMakeup && (
-                        <button
-                          onClick={() => removeDeferral(sess.deferralId)}
-                          style={{ background:"none", border:"none", color:T.muted, fontSize:10, cursor:"pointer", padding:"2px 0", fontFamily:"inherit" }}>
-                          × Remove makeup
-                        </button>
-                      )}
                     </div>
                   );
                 })}
-                <button data-search="calendar.book" onClick={() => openBookModal(room.id)} style={{
+                {currentUser?.role !== "custom" && <button data-search="calendar.book" onClick={() => openBookModal(room.id)} style={{
                   background: "none", border: `1px dashed ${T.border2}`, borderRadius: 9,
                   padding: "8px 10px", cursor: "pointer", fontSize: 11, color: T.muted,
                   fontFamily: "inherit", transition: "border-color 0.12s"
                 }}>
                   + Book Session
-                </button>
+                </button>}
               </div>
             </div>
           );

@@ -38,6 +38,7 @@ export function useAuth() {
                 photoURL:    fbUser.photoURL    || null,
                 role:        invite.role,
                 teacherId:   invite.teacherId   || null,
+                ...(invite.customRoleId ? { customRoleId: invite.customRoleId } : {}),
                 createdAt:   invite.createdAt,
                 createdBy:   invite.createdBy,
                 claimedAt:   serverTimestamp(),

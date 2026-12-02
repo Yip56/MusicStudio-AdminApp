@@ -2,8 +2,9 @@ import { describe, it, expect } from "vitest";
 import {
   getSessionsForDate, getMergedSessionsForDate, findScheduleConflicts, validateEnrolment,
   newEnrolmentDoc, stopEnrolmentPatch, needsCollectedFeeWarning, getScheduledCountForMonth,
-  defaultMakeupSlot, findMakeupConflicts, scheduleOn, buildSchedulePatch, getPeriodRange, getScheduledCountInRange, getAttendedCountInRange,
+  defaultMakeupSlot, findMakeupConflicts, scheduleOn, buildSchedulePatch, getPeriodRange, getScheduledCountInRange, getAttendedCountInRange, isFinishedLearning, deleteBlocker, findDuplicateEnrolment,
 } from "./enrolments.js";
+import { buildCalendar } from "./calendar.js";
 
 const sched = (dayOfWeek, startTime, endTime, roomId, duration = "60") => ({ dayOfWeek, startTime, endTime, roomId, duration });
 
@@ -232,4 +233,105 @@ describe("dated class time changes", () => {
   it("a length-only change needs no date", () => {
     expect(buildSchedulePatch(e, { ...e.schedule, duration: "45" }, "").schedule.endTime).toBe("09:45");
   });
+});
+
+describe("program enrolments", () => {
+  const e = { id: "p1", programId: "p", programLessons: 6, startDate: "2026-09-01", endDate: null, status: "active",
+    schedule: { dayOfWeek: 2, startTime: "10:00", endTime: "11:00", duration: "60", roomId: "r" } };
+  const dates = (cal) => { const out = []; for (let d = new Date(2026, 7, 1); d < new Date(2027, 1, 1); d.setDate(d.getDate() + 1)) {
+    const s = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    if (getSessionsForDate(s, [e], cal).length) out.push(s); } return out; };
+  it("runs the 5th week and shows exactly its lessons", () => {
+    const d = dates();
+    expect(d).toHaveLength(6);
+    expect(d).toContain("2026-09-29"); // 5th Tuesday of September would be off for a normal student
+  });
+  it("a holiday pushes the last lesson back instead of shortening the program", () => {
+    expect(dates(buildCalendar([{ kind: "day", status: "closed", id: "2026-09-08" }]))).toHaveLength(6);
+  });
+});
+
+describe("conflicts and continued programs", () => {
+  const s = { dayOfWeek: 2, startTime: "10:00", endTime: "11:00", duration: "60", roomId: "r1" };
+  const cand = { studentId: "s1", teacherId: "t1", schedule: s };
+  const prog = { id: "p", studentId: "s1", teacherId: "t1", schedule: s, status: "stopped", endDate: "2099-01-01" };
+  it("a continued program is only a record and never clashes with its successor", () => {
+    expect(findScheduleConflicts(cand, [prog], { asOf: "2026-01-01" }).length).toBeGreaterThan(0);
+    expect(findScheduleConflicts(cand, [{ ...prog, programContinued: true }], { asOf: "2026-01-01" })).toEqual([]);
+  });
+});
+
+describe("isFinishedLearning", () => {
+  const e = { id: "e", status: "stopped", startDate: "2026-09-01", endDate: "2026-09-30",
+    schedule: { dayOfWeek: 2, startTime: "10:00", endTime: "11:00", duration: "60", roomId: "r" } };
+  const today = "2026-09-17"; // Wed; last Tuesday lesson so far is 09-15
+  it("waits for the last lesson to be marked Present", () => {
+    expect(isFinishedLearning(e, [], [], undefined, today)).toBe(false);
+    expect(isFinishedLearning(e, [{ enrolmentId: "e", date: "2026-09-22", status: "present" }], [], undefined, today)).toBe(true);
+    expect(isFinishedLearning(e, [{ enrolmentId: "e", date: "2026-09-22", status: "absent" }], [], undefined, today)).toBe(false);
+  });
+  it("is finished once the end date has passed, and never while active", () => {
+    expect(isFinishedLearning(e, [], [], undefined, "2026-10-01")).toBe(true);
+    expect(isFinishedLearning({ ...e, status: "active" }, [], [], undefined, "2026-10-01")).toBe(false);
+  });
+});
+
+describe("findDuplicateEnrolment", () => {
+  const live = { id: "a", studentId: "s1", instrument: "Piano", status: "active" };
+  it("blocks the same instrument or program while the first is live", () => {
+    expect(findDuplicateEnrolment({ studentId: "s1", instrument: "Piano" }, [live])).toMatch(/already enrolled in Piano/);
+    expect(findDuplicateEnrolment({ studentId: "s1", instrument: "Drum", programId: "p" }, [{ ...live, instrument: "Violin", programId: "p", programName: "Starter" }])).toMatch(/Starter program/);
+  });
+  it("allows it for another student, another instrument, after stopping, or when replacing it", () => {
+    expect(findDuplicateEnrolment({ studentId: "s2", instrument: "Piano" }, [live])).toBeNull();
+    expect(findDuplicateEnrolment({ studentId: "s1", instrument: "Drum" }, [live])).toBeNull();
+    expect(findDuplicateEnrolment({ studentId: "s1", instrument: "Piano" }, [{ ...live, status: "stopped", endDate: "2026-01-31" }], { asOf: "2026-02-01" })).toBeNull();
+    expect(findDuplicateEnrolment({ studentId: "s1", instrument: "Piano" }, [live], { ignoreId: "a" })).toBeNull();
+  });
+});
+
+it("an ended program is finished at once, even with lessons left", () => {
+  const p = { id: "p", status: "stopped", programEnded: true, startDate: "2026-09-01", endDate: "2026-09-17",
+    schedule: { dayOfWeek: 2, startTime: "10:00", endTime: "11:00", duration: "60", roomId: "r" } };
+  expect(isFinishedLearning(p, [], [], undefined, "2026-09-17")).toBe(true);
+});
+
+describe("ended programs", () => {
+  const s = { dayOfWeek: 2, startTime: "10:00", endTime: "11:00", duration: "60", roomId: "r1" };
+  const ended = { id: "p", studentId: "s1", teacherId: "t1", schedule: s, status: "stopped", programEnded: true, endDate: "2099-01-01" };
+  it("an ended program neither clashes nor counts as a duplicate", () => {
+    expect(findScheduleConflicts({ studentId: "s1", teacherId: "t1", schedule: s }, [ended], { asOf: "2026-01-01" })).toEqual([]);
+    expect(findDuplicateEnrolment({ studentId: "s1", instrument: "Piano" }, [{ ...ended, instrument: "Piano" }], { asOf: "2026-01-01" })).toBeNull();
+  });
+});
+
+describe("isFinishedLearning after an earlier program", () => {
+  const sc = { dayOfWeek: 2, startTime: "10:00", endTime: "11:00", duration: "60", roomId: "r" };
+  const ended = { id: "p", status: "stopped", programEnded: true, startDate: "2026-08-04", endDate: "2026-08-11", schedule: sc };
+  const later = { id: "m", status: "stopped", startDate: "2026-09-16", endDate: "2026-09-30", schedule: sc };
+  const all = (att, today) => [ended, later].every(x => isFinishedLearning(x, att, [], undefined, today));
+  it("the newer enrolment decides: no delete until its last lesson is Present", () => {
+    expect(all([], "2026-09-17")).toBe(false); // final lesson 09-22 not marked
+    expect(all([{ enrolmentId: "m", date: "2026-09-29", status: "present" }], "2026-09-17")).toBe(true); // marked ahead of the date
+  });
+});
+
+describe("deleteBlocker", () => {
+  const sc = { dayOfWeek: 2, startTime: "10:00", endTime: "11:00", duration: "60", roomId: "r" };
+  const stopped = { id: "m", status: "stopped", startDate: "2026-09-01", endDate: "2026-09-30", schedule: sc };
+  it("says why a student can't be deleted yet", () => {
+    expect(deleteBlocker({ ...stopped, status: "active" }, [], [], undefined, "2026-09-17")).toEqual({ kind: "active" });
+    // stopped at the end of September: its final lesson is 09-22 (the 5th Tuesday is off), even though that is still ahead of "today"
+    expect(deleteBlocker(stopped, [], [], undefined, "2026-09-17")).toEqual({ kind: "unmarked", date: "2026-09-22" });
+    expect(deleteBlocker(stopped, [{ enrolmentId: "m", date: "2026-09-22", status: "present" }], [], undefined, "2026-09-17")).toBeNull();
+    expect(deleteBlocker({ ...stopped, startDate: "2026-09-30", endDate: "2026-09-30" }, [], [], undefined, "2026-09-17")).toBeNull(); // no lesson in its window
+  });
+});
+
+it("a program with every lesson attended can be deleted without ending it first", () => {
+  const p = { id: "p", status: "active", programId: "x", programLessons: 2, startDate: "2026-09-01", endDate: null,
+    schedule: { dayOfWeek: 2, startTime: "10:00", endTime: "11:00", duration: "60", roomId: "r" } };
+  const att = [{ enrolmentId: "p", date: "2026-09-01", status: "present" }, { enrolmentId: "p", date: "2026-09-08", status: "present" }];
+  expect(deleteBlocker(p, att.slice(0, 1), [], undefined, "2026-09-17")).toEqual({ kind: "active" });
+  expect(deleteBlocker(p, att, [], undefined, "2026-09-17")).toBeNull();
 });

@@ -129,6 +129,7 @@ export function buildEnrolmentRow(ctx, current) {
 export function buildMonthRows(ctx, enrolments) {
   const rows = [];
   for (const e of enrolments) {
+    if (e.programId) continue; // program lump sums are listed separately (programPayroll)
     const r = buildEnrolmentRow(ctx, e);
     if (r) rows.push(r);
   }

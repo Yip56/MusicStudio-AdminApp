@@ -4,9 +4,10 @@ import { Avatar, Badge, Card, Inp, Sel, Btn, Modal, THead, ShakeBox } from "../c
 import EnrolmentForm from "../components/EnrolmentForm.jsx";
 import TimeSelect from "../components/TimeSelect.jsx";
 import { DAYS_OF_WEEK, TODAY } from "../data/seed.js";
-import { gradesFor, buildSchedulePatch } from "../domain/enrolments.js";
+import { gradesFor, buildSchedulePatch, deleteBlocker } from "../domain/enrolments.js";
 import { TERM_LABEL, getBillingPeriod, resolveMonthlyFee } from "../domain/billing.js";
 import { isRegistrationComplete } from "../domain/deposits.js";
+import { programProgress } from "../domain/programs.js";
 import { addMonths, ymOfDate, formatYMLong, toMinutes, addMinutes } from "../domain/time.js";
 import { usePayrollMonth } from "../hooks/usePayrollMonth.js";
 
@@ -29,7 +30,7 @@ function EditModal({ enrolment, ...props }) {
 }
 
 export default function Students({
-  students, enrolments, deposits, teachers, rooms, instruments, tables, actions,
+  students, enrolments, deposits, teachers, rooms, instruments, tables, actions, programs = [], attendance = [], deferrals = [], calendar, goToDate,
   T, currentUser, sendGradeRequest, isMobile, monthSnapshots = [], setDirty, focusStudentId, onFocusHandled, intent,
 }) {
   const [search,      setSearch]      = useState("");
@@ -47,9 +48,11 @@ export default function Students({
   const [gradeOk,     setGradeOk]     = useState(null);
   const [timeForm,    setTimeForm]    = useState({ dayOfWeek: 0, startTime: "09:00", effectiveFrom: TODAY });
   const [notice,      setNotice]      = useState(null);
+  const [progId,      setProgId]      = useState("");     // program chosen in the Program Sign-up modal
 
   const isTeacher  = currentUser?.role === "teacher";
-  const isElevated = !isTeacher;
+  const isViewer   = currentUser?.role === "custom";   // custom role: read-only look at the whole studio
+  const isElevated = !isTeacher && !isViewer;
   // An admin who also has a teacher profile can narrow the list to their own students (still an admin otherwise)
   const canMyOnly = isElevated && !!currentUser?.teacherId;
   const mineOnly  = isTeacher || filters.includes("mine");
@@ -65,6 +68,7 @@ export default function Students({
 
   const rows = enrolments
     .filter(e => mineOnly ? e.teacherId === currentUser.teacherId : true)
+    .filter(e => !e.programContinued)   // a continued program is just a record (Payroll → Programs), not a second instrument
     .filter(e => filters.includes("stopped") ? e.status === "stopped" : live(e))
     .filter(e => !filters.includes("pending") || depositOf(e.id)?.status === "pending")
     // several instruments (or teachers) widen the list; different categories narrow it
@@ -104,12 +108,21 @@ export default function Students({
   const shared = { T, students, enrolments, teachers, rooms, instruments, tables, actions, setDirty, finalizedMonths: monthSnapshots.map(m => m.yearMonth) };
 
   // ── modals ────────────────────────────────────────────────────────────────
-  const formModal = modal && ["register", "add", "edit"].includes(modal.kind) && isElevated && (
+  const formModal = modal && ["register", "add", "edit", "program", "continue"].includes(modal.kind) && isElevated && (
     <Modal T={T} width={560} onClose={close} spot="students.form"
-      title={modal.kind === "register" ? "Register Student" : modal.kind === "add" ? `Add Instrument — ${modal.student.name}` : "Edit Enrolment"}>
-      {modal.kind === "edit"
-        ? <EditModal {...shared} enrolment={modal.enrolment} deposit={depositOf(modal.enrolment.id)} onDone={close} onCancel={close} />
-        : <EnrolmentForm {...shared} mode={modal.kind} student={modal.student} deposit={null} onDone={close} onCancel={close} />}
+      title={{ register: "Register Student", program: "Program Sign-up", continue: `Continue as monthly — ${modal.student?.name}`, add: `New Enrolment — ${modal.student?.name}` }[modal.kind] ?? "Edit Enrolment"}>
+      {modal.kind === "edit" ? <EditModal {...shared} enrolment={modal.enrolment} deposit={depositOf(modal.enrolment.id)} onDone={close} onCancel={close} />
+        : modal.kind === "program" ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <Sel T={T} label="Program" value={progId} onChange={ev => setProgId(ev.target.value)}>
+              {programs.map(p => <option key={p.id} value={p.id}>{p.name} — {p.lessons} lessons, RM {p.price}</option>)}
+            </Sel>
+            <EnrolmentForm key={progId} {...shared} mode="register" program={programs.find(p => p.id === progId)} deposit={null} onDone={close} onCancel={close} />
+          </div>
+        )
+        : modal.kind === "continue"
+          ? <EnrolmentForm {...shared} enrolments={enrolments.filter(x => x.id !== modal.enrolment.id)} mode="add" student={modal.student} endsProgram={modal.enrolment} deposit={null} onDone={close} onCancel={close} />
+          : <EnrolmentForm {...shared} mode={modal.kind} student={modal.student} deposit={null} onDone={close} onCancel={close} />}
     </Modal>
   );
 
@@ -201,7 +214,7 @@ export default function Students({
   const deleteModal = modal?.kind === "delete" && (
     <Modal T={T} title="Delete student?" width={400} onClose={close}>
       <p style={{ fontSize: 13, color: T.textSub, lineHeight: 1.7, marginBottom: 16 }}>
-        <strong style={{ color: T.text }}>{modal.student.name}</strong> and all of their data will be permanently removed: enrolments, deposits (including any held deposit), attendance, make-up classes and one-off bookings. This cannot be undone. Finalized months are not changed.
+        <strong style={{ color: T.text }}>{modal.student.name}</strong> and all of their data will be permanently removed: enrolments, deposits (including any held deposit), attendance, deferred classes and one-off bookings. This cannot be undone. Finalized months are not changed.
       </p>
       {error && <ShakeBox shake={errShake} style={{ ...errBox, marginBottom: 12 }}>{error}</ShakeBox>}
       <div style={{ display: "flex", justifyContent: "flex-end", gap: 9 }}>
@@ -211,18 +224,41 @@ export default function Students({
     </Modal>
   );
 
-  const deleteInstrumentModal = modal?.kind === "deleteInstrument" && (() => {
-    const e = modal.enrolment, st = studentOf(e.studentId);
-    const only = enrolments.filter(x => x.studentId === e.studentId).length === 1;
+  const deleteBlockedModal = modal?.kind === "deleteBlocked" && (
+    <Modal T={T} title="Can't delete yet" width={440} onClose={close}>
+      <p style={{ fontSize: 13, color: T.textSub, lineHeight: 1.7, marginBottom: 12 }}>
+        <strong style={{ color: T.text }}>{modal.student.name}</strong> can be deleted once every instrument and program is finished: stopped, with its last lesson marked Present.
+      </p>
+      <div style={{ display: "flex", flexDirection: "column", gap: 9, marginBottom: 16 }}>
+        {modal.blockers.map(({ enrolment: x, kind, date }) => (
+          <div key={x.id} style={{ fontSize: 12, lineHeight: 1.6, color: T.textSub, background: T.bg, border: `0.6px solid ${T.border2}`, borderRadius: 8, padding: "9px 12px" }}>
+            <strong style={{ color: T.text }}>{x.programName ?? x.instrument ?? "Class"}</strong>
+            {x.programName && x.instrument ? ` · ${x.instrument}` : ""}
+            <div>{kind === "active" ? (x.programId ? "Still running. End the program first." : "Still running. Stop it first.")
+              : `Its last lesson (${date}) isn't marked Present yet.`}</div>
+            {kind === "unmarked" && <Btn T={T} style={{ padding: "6px 12px", fontSize: 11, marginTop: 7 }} onClick={() => { close(); goToDate?.(date); }}>Go to last lesson</Btn>}
+          </div>
+        ))}
+      </div>
+      <div style={{ display: "flex", justifyContent: "flex-end" }}><Btn T={T} variant="ghost" onClick={close}>Close</Btn></div>
+    </Modal>
+  );
+
+  const endProgramModal = modal?.kind === "endProgram" && (() => {
+    const e = modal.enrolment, p = programProgress(e, attendance, deferrals);
     return (
-      <Modal T={T} title={`Delete ${e.instrument ?? "instrument"}?`} width={400} onClose={close}>
-        <p style={{ fontSize: 13, color: T.textSub, lineHeight: 1.7, marginBottom: 16 }}>
-          <strong style={{ color: T.text }}>{e.instrument ?? "This instrument"}</strong> will be permanently removed from <strong style={{ color: T.text }}>{st?.name}</strong>, with its deposit, attendance, make-up classes and one-off bookings. {only ? "It is their only instrument, so the student is removed too. " : "The student and their other instruments are kept. "}This cannot be undone. Finalized months are not changed.
+      <Modal T={T} title={`End ${e.programName} program?`} width={420} onClose={close}>
+        <p style={{ fontSize: 13, color: T.textSub, lineHeight: 1.7, marginBottom: 12 }}>
+          This ends <strong style={{ color: T.text }}>{e.programName}</strong> for <strong style={{ color: T.text }}>{studentOf(e.studentId)?.name}</strong>. Their lessons stop after the last one attended, and they will not continue as a monthly student.
         </p>
+        <div style={{ fontSize: 12, lineHeight: 1.6, borderRadius: 6, padding: "8px 11px", marginBottom: 14, color: p.done ? "#14CA74" : "#FDB52A", background: (p.done ? "#14CA74" : "#FDB52A") + "14", border: `0.6px solid ${p.done ? "#14CA74" : "#FDB52A"}55` }}>
+          {p.done ? `All ${p.total} lessons attended. To keep them as a permanent student, cancel and use Continue as monthly instead.`
+            : `Only ${p.attended} of ${p.total} lessons attended so far. Ending now means the rest of the program is not delivered.`}
+        </div>
         {error && <ShakeBox shake={errShake} style={{ ...errBox, marginBottom: 12 }}>{error}</ShakeBox>}
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 9 }}>
           <Btn T={T} variant="ghost" onClick={close}>Cancel</Btn>
-          <Btn T={T} variant="danger" disabled={busy} onClick={() => run(() => actions.removeEnrolment(e.id), close)}>Delete</Btn>
+          <Btn T={T} variant="danger" disabled={busy} onClick={() => run(() => actions.endProgram(e), close)}>End program</Btn>
         </div>
       </Modal>
     );
@@ -301,7 +337,7 @@ export default function Students({
     );
   })();
 
-  const modals = <>{formModal}{stopModal}{depositModal}{deleteModal}{deleteInstrumentModal}{gradeModal}{timeModal}</>;
+  const modals = <>{formModal}{stopModal}{depositModal}{deleteModal}{deleteBlockedModal}{endProgramModal}{gradeModal}{timeModal}</>;
 
   // ── shared bits ───────────────────────────────────────────────────────────
   // The current grade can't be requested; default to the next grade up (blank if already at the top)
@@ -311,7 +347,7 @@ export default function Students({
   const openStop = e => { setStopYM(ymOfDate(TODAY)); setError(null); setNotice(null); setModal({ kind: "stop", enrolment: e }); };
 
   const depText = e => {
-    if (!isElevated) return null;
+    if (!isElevated || e.programId) return null;
     const dep = depositOf(e.id);
     return dep ? `${DEP_META[dep.status].label.replace("Deposit ", "")} · RM ${dep.amount}` : "No deposit record";
   };
@@ -327,12 +363,14 @@ export default function Students({
     return (
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         {isElevated && <>
-          <Btn T={T} data-search="students.edit" style={b} onClick={() => openEdit(e)}>Edit</Btn>
-          <Btn T={T} data-search="students.deposit" variant="ghost" style={b} onClick={() => openDeposit(e)}>Deposit</Btn>
+          {e.status !== "stopped" && <Btn T={T} data-search="students.edit" style={b} onClick={() => openEdit(e)}>Edit</Btn>}
+          {!e.programId && e.status !== "stopped" && <Btn T={T} data-search="students.deposit" variant="ghost" style={b} onClick={() => openDeposit(e)}>Deposit</Btn>}
           {e.status === "stopped" && depositOf(e.id)?.status === "held" && <Btn T={T} style={b} onClick={() => openDeposit(e)}>Apply deposit</Btn>}
-          {e.status !== "stopped" && <Btn T={T} data-search="students.stop" variant="danger" style={b} onClick={() => openStop(e)}>Stop</Btn>}
-          {/* destructive, pushed to the far end so it isn't hit by accident */}
-          <Btn T={T} data-search="students.delete" variant="ghost" style={{ ...b, color: "#FF5A65", marginLeft: "auto" }} onClick={() => { setError(null); setModal({ kind: "deleteInstrument", enrolment: e }); }}>Delete instrument</Btn>
+          {e.programId && e.status !== "stopped" && programProgress(e, attendance, deferrals).done &&
+            <Btn T={T} style={b} onClick={() => { setError(null); setModal({ kind: "continue", enrolment: e, student: studentOf(e.studentId) }); }}>Continue as monthly</Btn>}
+          {!e.programId && e.status !== "stopped" && <Btn T={T} data-search="students.stop" variant="danger" style={{ ...b, marginLeft: "auto" }} onClick={() => openStop(e)}>Stop</Btn>}
+          {/* ending is destructive, pushed to the far end so it isn't hit by accident */}
+          {e.programId && e.status !== "stopped" && <Btn T={T} variant="ghost" style={{ ...b, color: "#FF5A65", marginLeft: "auto" }} disabled={busy} onClick={() => { setError(null); setModal({ kind: "endProgram", enrolment: e }); }}>End program</Btn>}
         </>}
         {isTeacher && <Btn T={T} data-search="students.grade" style={b} onClick={() => openGrade(e)}>Update Grade</Btn>}
         {isTeacher && e.status !== "stopped" && e.schedule && <Btn T={T} data-search="students.time" variant="ghost" style={b} onClick={() => openTime(e)}>Change Time</Btn>}
@@ -355,22 +393,24 @@ export default function Students({
           <Avatar name={s?.name ?? "?"} size={44} />
           <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: 17, fontWeight: 700, color: T.text, letterSpacing: "-0.01em" }}>{s?.name ?? "—"}</div>
-            <div style={{ fontSize: 12, color: e.instrument ? T.muted : "#FDB52A" }}>{e.instrument ?? "No longer offered"} · {e.grade}</div>
+            <div style={{ fontSize: 12, color: e.instrument ? T.muted : "#FDB52A" }}>{e.instrument ?? "No longer offered"} · {e.programId ? e.programName : e.grade}</div>
           </div>
         </div>}
         {line("Instrument", e.instrument ?? "No longer offered")}
+        {e.programId && line("Program", `${e.programName} · RM ${e.programPrice}`)}
+        {e.programId && (p => line("Progress", `${p.attended} / ${p.total} lessons attended${p.done ? " · completed" : ""}`))(programProgress(e, attendance, deferrals))}
         {line("Grade", e.grade)}
         {isElevated && line("Deposit", depText(e))}
         {line("Status", statusText(e))}
         {isElevated && line("Teacher", teacher?.name ?? "—")}
         {line("Class", <>{DAYS_OF_WEEK[e.schedule?.dayOfWeek ?? 0]}, {timeCell(e)}</>)}
         {line("Room", room?.name)}
-        {isTeacher && line("Teacher", teacher?.name ?? "—")}
-        {line("Syllabus", e.syllabus === "contemporary" ? "Contemporary" : "Classical")}
+        {(isTeacher || isViewer) && line("Teacher", teacher?.name ?? "—")}
+        {!e.programId && line("Syllabus", e.syllabus === "contemporary" ? "Contemporary" : "Classical")}
         {line("Started", e.startDate)}
         {e.endDate && line("Last lesson", e.endDate)}
-        {isElevated && line("Billing", TERM_LABEL[e.billingTerm ?? "monthly"])}
-        {line("Fee type", e.attendanceBased ? "Attendance based" : "Full fee")}
+        {isElevated && !e.programId && line("Billing", TERM_LABEL[e.billingTerm ?? "monthly"])}
+        {!e.programId && line("Fee type", e.attendanceBased ? "Attendance based" : "Full fee")}
         {!compact && isElevated && line("Phone", s?.phone || null)}
         {!compact && isElevated && s?.notes && <div style={{ fontSize: 12, color: T.textSub, lineHeight: 1.6, padding: "10px 0", borderBottom: `0.6px solid ${T.border}` }}><span style={{ color: T.muted }}>Notes: </span>{s.notes}</div>}
         <div style={{ marginTop: 16 }}>{actionsFor(e)}</div>
@@ -383,6 +423,7 @@ export default function Students({
       <h2 style={{ fontSize: isMobile ? 18 : 24, fontWeight: 700, color: T.text, fontFamily: "'Red Hat Display', 'Plus Jakarta Sans', sans-serif" }}>Students <span title="Students shown" style={{ fontSize: isMobile ? 12 : 14, fontWeight: 600, color: T.muted, fontFamily: "'Plus Jakarta Sans', sans-serif", marginLeft: 6 }}>{new Set(rows.map(r => r.studentId)).size}</span></h2>
       <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
         {isElevated && <Btn T={T} data-search="students.register" onClick={() => { setError(null); setModal({ kind: "register" }); }} style={isMobile ? { padding: "7px 14px", fontSize: 12 } : {}}>{isMobile ? "+ Add" : "+ Register Student"}</Btn>}
+        {isElevated && programs.length > 0 && <Btn T={T} variant="ghost" onClick={() => { setError(null); setProgId(programs[0].id); setModal({ kind: "program" }); }} style={isMobile ? { padding: "7px 14px", fontSize: 12 } : {}}>{isMobile ? "+ Program" : "+ Program Sign-up"}</Btn>}
       </div>
     </div>
   );
@@ -467,8 +508,12 @@ export default function Students({
             ))}
             {isElevated && <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 16 }}>
               {/* student-level actions: shown once, not per instrument */}
-              <Btn T={T} data-search="students.instrument" variant="ghost" style={{ padding: "9px 14px", fontSize: 12 }} onClick={() => { setError(null); setModal({ kind: "add", student: s }); }}>+ Add instrument</Btn>
-              <Btn T={T} variant="ghost" style={{ padding: "9px 14px", fontSize: 12, color: "#FF5A65" }} onClick={() => { setError(null); setModal({ kind: "delete", student: s }); }}>Delete student</Btn>
+              <Btn T={T} data-search="students.instrument" variant="ghost" style={{ padding: "9px 14px", fontSize: 12 }} onClick={() => { setError(null); setModal({ kind: "add", student: s }); }}>+ New enrolment</Btn>
+              {/* Faded until every instrument/program is finished (stopped + last lesson Present); clicking then says what's missing */}
+              {(blockers => (
+                <Btn T={T} data-search="students.delete" variant="ghost" style={{ padding: "9px 14px", fontSize: 12, color: "#FF5A65", opacity: blockers.length ? 0.4 : 1 }}
+                  onClick={() => { setError(null); setModal(blockers.length ? { kind: "deleteBlocked", student: s, blockers } : { kind: "delete", student: s }); }}>Delete student</Btn>
+              ))(enrolments.filter(x => x.studentId === s.id).map(x => ({ enrolment: x, ...deleteBlocker(x, attendance, deferrals, calendar, TODAY) })).filter(x => x.kind))}
             </div>}
           </Modal>
         );
@@ -491,7 +536,7 @@ export default function Students({
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 14, fontWeight: 600, color: T.text, marginBottom: 3 }}>{s?.name ?? "—"}</div>
                     <div style={{ fontSize: 12, color: T.textSub }}>{list.map(e => e.instrument ?? "—").join(", ")}</div>
-                    <div style={{ fontSize: 11, color: T.muted, marginTop: 3 }}>{list.map(e => e.grade).join(", ")}</div>
+                    <div style={{ fontSize: 11, color: T.muted, marginTop: 3 }}>{list.map(e => e.programId ? e.programName : e.grade).join(", ")}</div>
                   </div>
                   <span style={{ color: T.muted, fontSize: 18 }}>›</span>
                 </div>
@@ -528,7 +573,7 @@ export default function Students({
                     </div>
                   </td>
                   <td style={{ padding: "11px 14px", fontSize: 12, color: T.muted }}>{list.map(e => e.instrument ?? "No longer offered").join(", ")}</td>
-                  <td style={{ padding: "11px 14px", fontSize: 12, color: T.muted }}>{list.map(e => e.grade).join(", ")}</td>
+                  <td style={{ padding: "11px 14px", fontSize: 12, color: T.muted }}>{list.map(e => e.programId ? e.programName : e.grade).join(", ")}</td>
                   <td style={{ padding: "11px 14px", textAlign: "right" }}>
                     <Btn T={T} variant="ghost" style={{ padding: "5px 11px", fontSize: 11 }} onClick={ev => { ev.stopPropagation(); toggleSelected(first.id); }}>Details</Btn>
                   </td>

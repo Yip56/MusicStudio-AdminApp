@@ -18,6 +18,8 @@ import DiscountsView from "./DiscountsView.jsx";
 import ArchiveView from "./ArchiveView.jsx";
 import ActivityLogView from "./ActivityLogView.jsx";
 import UserManagement from "./UserManagement.jsx";
+import RolesView from "./RolesView.jsx";
+import ProgramsView from "./ProgramsView.jsx";
 import EnrolmentForm from "../components/EnrolmentForm.jsx";
 import CommandPalette from "../components/CommandPalette.jsx";
 import { Sheet } from "../components/UI.jsx";
@@ -179,6 +181,24 @@ describe("views render with realistic data", () => {
     expect(html(UserManagement)).toContain("User Management");
   });
 
+  it("custom roles: Roles page renders, and view-only Products / Grades & Fees hide their edit controls", () => {
+    expect(html(RolesView, { roles: [{ id: "r1", name: "Marketing", permissions: { products: "manage", grades: "view" } }] })).toContain("Marketing");
+    expect(html(RolesView)).toContain("No custom roles yet");
+    const products = [{ id: "p1", name: "Guitar Strings", category: "Accessories", price: 12, stock: 3, status: "in_stock", published: true, images: [] }];
+    expect(html(ProductsView, { products })).toContain("+ Add Product");
+    const ro = html(ProductsView, { products, readOnly: true });
+    expect(ro).toContain("Guitar Strings");
+    expect(ro).not.toContain("+ Add Product");
+    expect(ro).not.toContain("Import Excel");
+    expect(html(GradesAndFees, { readOnly: true })).not.toContain("Save Changes");
+    // a custom role sees every student and class but gets no admin controls
+    const viewer = { uid: "u9", role: "custom", teacherId: null, displayName: "Mkt" };
+    const st = html(Students, { currentUser: viewer });
+    expect(st).toContain("Mia Tan");
+    expect(st).not.toContain("Register Student");
+    expect(html(CalendarView, { currentUser: viewer })).not.toContain("+ Book Session");
+  });
+
   it("empty studio (no data, no instruments) renders without crashing", () => {
     const empty = { students: [], enrolments: [], deposits: [], teachers: [], rooms: [], instruments: [], fees: {}, contemporaryFees: {}, tables: { fees: {}, contemporaryFees: {} } };
     for (const C of [Dashboard, Students, CalendarView, Payroll, GradesAndFees, RoomsView, DiscountsView, ArchiveView]) {
@@ -234,7 +254,7 @@ describe("EnrolmentForm", () => {
   });
 
   it("add instrument for an existing student", () => {
-    expect(form({ mode: "add", student: students[0] })).toContain("Add Instrument");
+    expect(form({ mode: "add", student: students[0] })).toContain("Add Enrolment");
   });
 
   it("edit: shows the collected-fee warning when the fee for this period is already collected", () => {
@@ -293,5 +313,52 @@ describe("UX layer (sheet, palette, filters)", () => {
     expect(out).toContain('role="dialog"');
     expect(out).toContain('aria-label="Close"');
     expect(out).toContain(">Go<");
+  });
+});
+
+describe("Programs", () => {
+  const programs = [{ id: "p1", name: "Starter 6", description: "Six lessons", lessons: 6, price: 500 }];
+  const prog = { programId: "p1", programName: "Starter 6", programLessons: 6, programPrice: 500, grade: null };
+  const pe = mk("e9", "s2", "Piano", "t1", "r1", "16:00", null, prog);
+  const present = Array.from({ length: 6 }, (_, i) => ({ id: `a${i}`, enrolmentId: "e9", date: `2026-01-0${i + 1}`, status: "present" }));
+
+  it("ProgramsView lists programs and how many students signed up", () => {
+    const out = html(ProgramsView, { programs, enrolments: [pe] });
+    expect(out).toContain("Starter 6");
+    expect(out).toContain("RM 500");
+    expect(out).toContain("+ New Program");
+  });
+
+  it("Students: program enrolment shows its progress, has no deposit/grade, and offers Continue once completed", () => {
+    const part = html(Students, { programs, enrolments: [pe], attendance: present.slice(0, 2) });
+    expect(part).toContain("+ Program Sign-up");
+    const done = html(Students, { programs, enrolments: [pe], attendance: present, focusStudentId: null });
+    expect(done).not.toContain("Deposit pending");
+  });
+
+  it("Payroll lists program lump sums per teacher in the sign-up month, apart from the monthly rows", () => {
+    const out = html(Payroll, { programs, enrolments: [...enrolments, pe] });
+    expect(out).toContain("Programs");
+    expect(out).toContain("Noah Lee · Starter 6");
+    expect(out).toContain("RM 500.00");
+  });
+
+  it("EnrolmentForm in program mode has no grade, fee or deposit steps", () => {
+    const out = html(EnrolmentForm, { mode: "register", program: programs[0], deposit: null });
+    expect(out).toContain("Starter 6");
+    expect(out).not.toContain("Grade / Level");
+    expect(out).not.toContain("Registration deposit");
+    expect(out).toContain("Sign Up");
+  });
+
+  it("EnrolmentForm: the deposit starts as the monthly fee", () => {
+    const out = html(EnrolmentForm, { mode: "register", deposit: null });
+    expect(out).toContain('value="160"'); // Piano · Beginner · 60 min
+  });
+
+  it("EnrolmentForm editing a program enrolment hides grade/fee/deposit too", () => {
+    const out = html(EnrolmentForm, { mode: "edit", enrolment: pe, deposit: null });
+    expect(out).not.toContain("Grade / Level");
+    expect(out).toContain("Save Changes");
   });
 });

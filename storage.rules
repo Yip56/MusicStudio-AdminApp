@@ -8,12 +8,22 @@ service firebase.storage {
         && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role in ["admin", "sysadmin"];
     }
 
+    // Admins, or a custom role that can manage Products.
+    function canManageProducts() {
+      return isAdmin()
+        || (request.auth != null
+          && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid))
+          && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == "custom"
+          && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.get("customRoleId", null) is string
+          && firestore.get(/databases/(default)/documents/roles/$(firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.customRoleId)).data.get("permissions", {}).get("products", "none") == "manage");
+    }
+
     // Product photos. Anyone may view them (the public website shows them); only admins upload or
     // delete, and uploads must be images under 5 MB.
     match /products/{productId}/{file} {
       allow read: if true;
-      allow delete: if isAdmin();
-      allow create, update: if isAdmin()
+      allow delete: if canManageProducts();
+      allow create, update: if canManageProducts()
         && request.resource.size < 5 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
     }

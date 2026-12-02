@@ -22,6 +22,29 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ["admin", "sysadmin"];
     }
 
+    // Any account with a users/{uid} doc and a real role, including custom roles (which are NOT staff).
+    function isProvisioned() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ["teacher", "admin", "sysadmin", "custom"];
+    }
+
+    // Custom roles (roles/{id}.permissions = { page: "view" | "manage" }). True when the caller's custom role
+    // grants one of `levels` on `page`. "manage" is only ever listed alongside "view" by the callers below.
+    function customCan(page, levels) {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == "custom"
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get("customRoleId", null) is string
+        && exists(/databases/$(database)/documents/roles/$(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.customRoleId))
+        && get(/databases/$(database)/documents/roles/$(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.customRoleId)).data.get("permissions", {}).get(page, "none") in levels;
+    }
+
+    // Read-only look at the whole studio (calendar / students pages of a custom role).
+    function studioRead() {
+      return customCan("calendar", ["view"]) || customCan("students", ["view"]);
+    }
+
     function isFinalized(yearMonth) {
       return exists(/databases/$(database)/documents/month_snapshots/$(yearMonth));
     }
@@ -34,13 +57,14 @@ service cloud.firestore {
       return d.inviteId is string
         && !d.inviteId.matches('.*/.*')
         && d.keys().hasOnly(["uid", "email", "displayName", "photoURL", "role", "teacherId",
-                             "createdAt", "createdBy", "claimedAt", "inviteId"])
+                             "createdAt", "createdBy", "claimedAt", "inviteId", "customRoleId"])
         && request.auth.token.email_verified == true
         && d.uid == uid
         && d.email == request.auth.token.email.lower()
         && get(/databases/$(database)/documents/invites/$(d.inviteId)).data.email == d.email
         && get(/databases/$(database)/documents/invites/$(d.inviteId)).data.role == d.role
-        && d.role in ["teacher", "admin", "sysadmin"]
+        && d.role in ["teacher", "admin", "sysadmin", "custom"]
+        && get(/databases/$(database)/documents/invites/$(d.inviteId)).data.get("customRoleId", null) == d.get("customRoleId", null)
         && get(/databases/$(database)/documents/invites/$(d.inviteId)).data.get("teacherId", null) == d.get("teacherId", null)
         && get(/databases/$(database)/documents/invites/$(d.inviteId)).data.get("createdBy", null) == d.get("createdBy", null);
     }
@@ -62,6 +86,12 @@ service cloud.firestore {
       allow update: if isSysadmin();
       allow delete: if isSysadmin()
         || (request.auth != null && resource.data.email == request.auth.token.email.lower());
+    }
+
+    // Custom roles — everyone signed in reads them (to know their own pages); only sysadmin edits.
+    match /roles/{roleId} {
+      allow read:  if isProvisioned();
+      allow write: if isSysadmin();
     }
 
     match /notifications/{notifId} {
@@ -94,7 +124,7 @@ service cloud.firestore {
 
     // Makeup class scheduling — teachers and admins can create/delete
     match /class_deferrals/{deferralId} {
-      allow read:   if isStaff();
+      allow read:   if isStaff() || studioRead();
       allow create: if isStaff();
       allow update: if isStaff();
       allow delete: if isStaff();
@@ -104,14 +134,14 @@ service cloud.firestore {
     // Public reads are served exclusively through the getPublicFees Cloud Function (admin SDK),
     // which bypasses these rules entirely — no unauthenticated client access is granted here.
     match /fees/{docId} {
-      allow read:  if isStaff();
-      allow write: if isAdminOrAbove();
+      allow read:  if isStaff() || studioRead() || customCan("grades", ["view", "manage"]);
+      allow write: if isAdminOrAbove() || customCan("grades", ["manage"]);
     }
 
     // ── Studio data (was in-memory; now persisted) ──────────────────────────────
     // Teachers need to read everything to render the calendar (clash detection, "Occupied" slots);
     // the app filters what a teacher sees. Only admin/sysadmin can change people, rooms and enrolments.
-    match /students/{id}   { allow read: if isStaff(); allow write: if isAdminOrAbove(); }
+    match /students/{id}   { allow read: if isStaff() || studioRead(); allow write: if isAdminOrAbove(); }
     // A teacher may move the day/start/end time of their OWN enrolment — nothing else (not duration, room, fee…).
     function isOwnTeacherScheduleEdit() {
       let me = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
@@ -122,21 +152,25 @@ service cloud.firestore {
         && request.resource.data.schedule.duration == resource.data.schedule.duration;
     }
     match /enrolments/{id} {
-      allow read: if isStaff();
+      allow read: if isStaff() || studioRead();
       allow create, delete: if isAdminOrAbove();
       allow update: if isAdminOrAbove() || (isStaff() && isOwnTeacherScheduleEdit());
     }
-    match /teachers/{id}   { allow read: if isStaff(); allow write: if isAdminOrAbove(); }
-    match /rooms/{id}      { allow read: if isStaff(); allow write: if isAdminOrAbove(); }
+    match /teachers/{id}   { allow read: if isStaff() || studioRead(); allow write: if isAdminOrAbove(); }
+    match /rooms/{id}      { allow read: if isStaff() || studioRead(); allow write: if isAdminOrAbove(); }
     // Products for sale. Admin-only here; the public website reads published ones through the
     // getPublicProducts Cloud Function (admin SDK), never directly.
-    match /products/{id}   { allow read, write: if isAdminOrAbove(); }
+    match /products/{id} {
+      allow read:  if isAdminOrAbove() || customCan("products", ["view", "manage"]);
+      allow write: if isAdminOrAbove() || customCan("products", ["manage"]);
+    }
     match /discounts/{id}  { allow read: if isAdminOrAbove(); allow write: if isAdminOrAbove(); }
-    match /settings/{id}   { allow read: if isStaff(); allow write: if isAdminOrAbove(); }
+    match /programs/{id}   { allow read: if isAdminOrAbove(); allow write: if isAdminOrAbove(); }
+    match /settings/{id}   { allow read: if isStaff() || studioRead(); allow write: if isAdminOrAbove(); }
 
     // Teachers mark attendance and book one-off sessions from the calendar.
-    match /attendance/{id}        { allow read, write: if isStaff(); }
-    match /one_off_sessions/{id}  { allow read, write: if isStaff(); }
+    match /attendance/{id}        { allow read: if isStaff() || studioRead(); allow write: if isStaff(); }
+    match /one_off_sessions/{id}  { allow read: if isStaff() || studioRead(); allow write: if isStaff(); }
 
     // Per-lesson remarks: admins edit any; a teacher only on a class that is theirs (teacherId on the doc).
     function ownsRemark(teacherId) {
@@ -150,7 +184,7 @@ service cloud.firestore {
     }
 
     // Public-holiday overrides, studio closures and "run this 5th-week lesson" — teachers read, admins write.
-    match /calendar_overrides/{id} { allow read: if isStaff(); allow write: if isAdminOrAbove(); }
+    match /calendar_overrides/{id} { allow read: if isStaff() || studioRead(); allow write: if isAdminOrAbove(); }
 
     // Deposits: one per enrolment (doc id = enrolmentId). A deposit can only move
     // pending → held → applied/forfeited. Once applied or forfeited the record is immutable
@@ -171,7 +205,7 @@ service cloud.firestore {
 
     // Activity log — any provisioned user may append, only admins read, nobody edits or deletes.
     match /activity_log/{id} {
-      allow create: if isStaff() && request.resource.data.actorUid == request.auth.uid;
+      allow create: if isProvisioned() && request.resource.data.actorUid == request.auth.uid;
       allow read:   if isAdminOrAbove();
       allow update, delete: if false;
     }

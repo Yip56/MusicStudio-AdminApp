@@ -4,6 +4,7 @@ import { GRADE_LABELS, CONTEMPORARY_GRADE_LABELS } from "../data/seed.js";
 import { addMinutes, timesOverlap, toMinutes, ymOfDate, lastDayOfMonth } from "./time.js";
 import { assertBillingTerm, buildBillingPatch } from "./billing.js";
 import { NO_CALENDAR, dayStatus, fifthKey } from "./calendar.js";
+import { programProgress } from "./programs.js";
 
 export const DURATIONS = ["30", "45", "60"];
 
@@ -82,12 +83,24 @@ export function getHolidayName(date, cal = NO_CALENDAR) {
 export function getCancellation(e, date, cal = NO_CALENDAR) {
   const holiday = getHolidayName(date, cal);
   if (holiday) return { kind: "holiday", name: holiday };
+  if (e.programId && programLessonNo(e, date, cal) > e.programLessons) return { kind: "program" }; // all its lessons are scheduled
   if (isFifthLesson(e, date, cal) && !cal.fifth?.[fifthKey(e.id, date)]) return { kind: "fifth" };
   return null;
 }
 
+/** A program enrolment's n-th lesson on `date`, counted from its start date (closed days aren't lessons). */
+function programLessonNo(e, date, cal) {
+  let n = 0;
+  for (const d = new Date(e.startDate + "T00:00"); ; d.setDate(d.getDate() + 1)) {
+    const s = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    if (s > date) return n;
+    if (d.getDay() === scheduleOn(e, s)?.dayOfWeek && !getHolidayName(s, cal)) n++;
+  }
+}
+
 /** Would `date` be this enrolment's 5th lesson of the month (ignoring any "run" override)? */
 export function isFifthLesson(e, date, cal = NO_CALENDAR) {
+  if (e.programId) return false; // a program runs every week until its lessons are used
   let n = 0;
   for (const d of lessonDatesInMonth(date.slice(0, 7), e)) {
     if (!isEnrolmentActiveOn(e, d) || getHolidayName(d, cal)) continue;
@@ -162,6 +175,41 @@ export function getRecurringDates(e, year, cal = NO_CALENDAR) {
   return dates;
 }
 
+/** The enrolment's final lesson (the last scheduled date up to its end date, even if still to come), or null if it has none. */
+export function lastLessonDate(e, cal = NO_CALENDAR, today) {
+  const limit = e.endDate ?? today;
+  const y = Number(limit.slice(0, 4));
+  return [...getRecurringDates(e, y - 1, cal), ...getRecurringDates(e, y, cal)].filter(d => d <= limit).at(-1) ?? null;
+}
+
+/** The lesson's attendance counts as Present (a deferred lesson counts on its new date). */
+function lessonPresent(e, date, attendance, deferrals) {
+  const moved = deferrals.find(d => d.enrolmentId === e.id && d.originalDate === date);
+  return moved ? moved.makeupStatus === "present" : attendance.some(a => a.enrolmentId === e.id && a.date === date && a.status === "present");
+}
+
+/**
+ * Is this enrolment finished? Stopped and its last day has passed, or its last lesson (the final scheduled
+ * date up to its end date and today) has been marked Present. An ended program is finished at once.
+ * Used to allow deleting a student without waiting for the end of the final month.
+ */
+export function isFinishedLearning(e, attendance = [], deferrals = [], cal = NO_CALENDAR, today) {
+  return !deleteBlocker(e, attendance, deferrals, cal, today);
+}
+
+/**
+ * Why this enrolment stops its student being deleted, or null. kind "active" (still running), "unmarked"
+ * (its final lesson, `date`, isn't marked Present yet; it may still be in the future).
+ */
+export function deleteBlocker(e, attendance = [], deferrals = [], cal = NO_CALENDAR, today) {
+  if (e.programId && e.status !== "stopped" && programProgress(e, attendance, deferrals).done) return null; // every program lesson attended
+  if (e.status !== "stopped") return { kind: "active" };
+  if (e.programEnded || !e.endDate || e.endDate < today) return null;
+  const last = lastLessonDate(e, cal, today);
+  if (!last) return null; // stopped with no lesson left to mark
+  return lessonPresent(e, last, attendance, deferrals) ? null : { kind: "unmarked", date: last };
+}
+
 export function getScheduledCountForMonth(e, year, month0, cal = NO_CALENDAR) {
   const prefix = `${year}-${String(month0 + 1).padStart(2, "0")}`;
   return getRecurringDates(e, year, cal).filter(d => d.startsWith(prefix)).length;
@@ -213,7 +261,7 @@ export function findScheduleConflicts(candidate, existing, { ignoreId = null, as
   if (!s) return [];
   const out = [];
   for (const e of existing) {
-    if (e.id === ignoreId || !e.schedule || !isLive(e, asOf)) continue;
+    if (e.id === ignoreId || e.programContinued || e.programEnded || !e.schedule || !isLive(e, asOf)) continue; // an ended or continued program has no lessons left to clash
     if (e.schedule.dayOfWeek !== s.dayOfWeek) continue;
     if (!timesOverlap(s.startTime, s.endTime, e.schedule.startTime, e.schedule.endTime)) continue;
     if (candidate.studentId && e.studentId === candidate.studentId) out.push({ kind: "student", with: e });
@@ -221,6 +269,19 @@ export function findScheduleConflicts(candidate, existing, { ignoreId = null, as
     if (candidate.teacherId && e.teacherId === candidate.teacherId) out.push({ kind: "teacher", with: e });
   }
   return out;
+}
+
+/**
+ * A student can't be enrolled in the same instrument, or the same program, twice while the first hasn't ended.
+ * Returns a message, or null. `ignoreId` skips the enrolment being edited/replaced.
+ */
+export function findDuplicateEnrolment(candidate, existing, { ignoreId = null, asOf = "0000-00-00" } = {}) {
+  for (const e of existing) {
+    if (e.id === ignoreId || e.programContinued || e.programEnded || e.studentId !== candidate.studentId || !isLive(e, asOf)) continue;
+    if (candidate.programId && e.programId === candidate.programId) return `This student is already on the ${e.programName} program. End it first.`;
+    if (candidate.instrument && e.instrument === candidate.instrument) return `This student is already enrolled in ${e.instrument}${e.programId ? ` (${e.programName} program)` : ""}. Stop or end that enrolment first.`;
+  }
+  return null;
 }
 
 /**
@@ -273,7 +334,7 @@ export function validateEnrolment(e, { rooms = [], teachers = [], instruments = 
   if (!e.studentId) errors.push("Choose a student.");
   if (!e.instrument) errors.push("Choose an instrument.");
   else if (!instruments.includes(e.instrument)) errors.push(`"${e.instrument}" is not on the Grades & Fees page.`);
-  if (!gradesFor(e.syllabus).includes(e.grade)) errors.push("Choose a grade that exists for this syllabus.");
+  if (!e.programId && !gradesFor(e.syllabus).includes(e.grade)) errors.push("Choose a grade that exists for this syllabus.");
   const s = e.schedule ?? {};
   if (!DURATIONS.includes(String(s.duration))) errors.push("Choose a lesson duration (30 / 45 / 60 min).");
   if (!s.startTime || !s.endTime || toMinutes(s.endTime) <= toMinutes(s.startTime)) errors.push("End time must be after start time.");
@@ -305,7 +366,7 @@ export function newEnrolmentDoc(form, { today }) {
     studentId:       form.studentId,
     instrument:      form.instrument,
     syllabus:        form.syllabus ?? "classical",
-    grade:           form.grade,
+    grade:           form.grade ?? null,
     teacherId:       form.teacherId,
     attendanceBased: !!form.attendanceBased,
     schedule:        withEndTime({ ...form.schedule, dayOfWeek: Number(form.schedule.dayOfWeek) }),
@@ -321,7 +382,8 @@ export function newEnrolmentDoc(form, { today }) {
   const billing = buildBillingPatch(base, {
     feeAmount: form.feeAmount ?? "", feeEffectiveFrom: ymOfDate(startDate), commissionPct: form.commissionPct ?? "",
   });
-  return { ...base, ...billing };
+  const program = form.programId ? { programId: form.programId, programName: form.programName, programLessons: form.programLessons, programPrice: form.programPrice } : {};
+  return { ...base, ...billing, ...program };
 }
 
 /** Stop an enrolment after the lesson month `lastYM` (inclusive). */

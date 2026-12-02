@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { collection, onSnapshot, doc, updateDoc, deleteDoc, setDoc, addDoc, serverTimestamp } from "firebase/firestore";
+import { collection, onSnapshot, doc, updateDoc, deleteDoc, setDoc, addDoc, deleteField, serverTimestamp } from "firebase/firestore";
 import { db } from "../firebase.js";
 import { Avatar, Badge, Card, Inp, Sel, Btn, Modal, Stat, SectionTitle, THead, Checkbox, ShakeBox, FilterChip } from "../components/UI.jsx";
 import { useShakeError } from "../hooks/useShakeError.js";
@@ -9,6 +9,7 @@ const ROLE_COLOR = {
   admin:    { color: "#c084fc", bg: "#c084fc18" },
   sysadmin: { color: "#e8b84b", bg: "#e8b84b18" },
   student:  { color: "#4ade80", bg: "#4ade8018" },
+  custom:   { color: "#2dd4bf", bg: "#2dd4bf18" },
 };
 
 const BLANK_AUTH    = { displayName: "", email: "", alsoTeacher: false, instruments: [], commissionPct: 60 };   // alsoTeacher: an admin who also teaches
@@ -18,7 +19,7 @@ function blankForRole(role) {
   return { ...BLANK_AUTH };
 }
 
-export default function UserManagement({ teachers, enrolments, students, instruments, actions, goTo, T, currentUser, isMobile, setDirty }) {
+export default function UserManagement({ teachers, enrolments, students, instruments, actions, goTo, T, currentUser, isMobile, setDirty, roles = [] }) {
   const [users,           setUsers]           = useState([]);
   const [invites,         setInvites]         = useState([]);
   const [formRole,        setFormRole]        = useState("admin");
@@ -105,6 +106,7 @@ export default function UserManagement({ teachers, enrolments, students, instrum
     const name  = form.displayName?.trim();
     const email = form.email?.trim().toLowerCase();
     if (!name || !email) { setError("Name and email are required."); return; }
+    if (formRole === "custom" && !roles.some(r => r.id === form.customRoleId)) { setError("Pick which custom role this account gets. Create roles on the Roles page."); return; }
     const needsProfile = formRole === "teacher" || (formRole !== "teacher" && form.alsoTeacher);
     if (needsProfile && (!form.instruments || form.instruments.length === 0)) {
       setError("Select at least one instrument."); return;
@@ -129,6 +131,7 @@ export default function UserManagement({ teachers, enrolments, students, instrum
       await addDoc(collection(db, "invites"), {
         email, displayName: name,
         role:      formRole,
+        ...(formRole === "custom" ? { customRoleId: form.customRoleId } : {}),
         teacherId,
         createdAt: serverTimestamp(),
         createdBy: currentUser.uid,
@@ -174,7 +177,7 @@ export default function UserManagement({ teachers, enrolments, students, instrum
     // Anyone with the Teacher role must have a teacher profile, or they never appear in teacher pickers / payroll.
     let teacherId = editForm.teacherId || null;
     // An admin/sysadmin keeps a teacher profile only while "Also a teacher" is ticked
-    const alsoTeacher = editForm.role === "teacher" || (editForm.alsoTeacher ?? hasProfile(teacherId));
+    const alsoTeacher = editForm.role !== "custom" && (editForm.role === "teacher" || (editForm.alsoTeacher ?? hasProfile(teacherId)));
     if (!alsoTeacher) teacherId = null;
     if (alsoTeacher && !hasProfile(teacherId)) {
       if (!editForm.instruments?.length) { setError("Select at least one instrument for this teacher."); return; }
@@ -184,9 +187,11 @@ export default function UserManagement({ teachers, enrolments, students, instrum
         });
       } catch (err) { setError(err.message); return; }
     }
+    if (editForm.role === "custom" && !roles.some(r => r.id === editForm.customRoleId)) { setError("Pick which custom role this account gets."); return; }
     await updateDoc(ref, {
       displayName: editForm.displayName,
       role:        editForm.role,
+      customRoleId: editForm.role === "custom" ? editForm.customRoleId : deleteField(),
       teacherId,
     });
     setError(null);
@@ -254,6 +259,15 @@ export default function UserManagement({ teachers, enrolments, students, instrum
     });
 
   const isAdminOrSys = formRole === "admin" || formRole === "sysadmin";
+  const roleSelect = (value, onChange) => (
+    <>
+      <Sel T={T} label="Custom role" value={value ?? ""} onChange={e => onChange(e.target.value)}>
+        <option value="">— Select role —</option>
+        {roles.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+      </Sel>
+      {roles.length === 0 && <div style={{ fontSize: 11, color: "#fbbf24" }}>No custom roles yet — create one on the Roles page first.</div>}
+    </>
+  );
 
   // Instrument chips + default commission, shared by the "Also a teacher" sections
   const teacherFields = (st, setSt) => (
@@ -362,7 +376,21 @@ export default function UserManagement({ teachers, enrolments, students, instrum
             <option value="admin">Admin</option>
             <option value="sysadmin">Sysadmin</option>
             <option value="teacher">Teacher</option>
+            <option value="custom">Custom role</option>
           </Sel>
+
+          {/* ── Custom role: name, Gmail and which role ──────────────────────── */}
+          {formRole === "custom" && (
+            <>
+              <div style={fieldRow}>
+                <Inp T={T} label="Full Name" value={form.displayName}
+                  onChange={e => { markDirty(); setForm(f => ({ ...f, displayName: e.target.value })); }} />
+                <Inp T={T} label="Gmail Address" type="email" value={form.email}
+                  onChange={e => { markDirty(); setError(null); setForm(f => ({ ...f, email: e.target.value })); }} />
+              </div>
+              {roleSelect(form.customRoleId, v => { markDirty(); setForm(f => ({ ...f, customRoleId: v })); })}
+            </>
+          )}
 
           {/* ── Admin / Sysadmin ─────────────────────────────────────────────── */}
           {isAdminOrSys && (
@@ -486,7 +514,7 @@ export default function UserManagement({ teachers, enrolments, students, instrum
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
-                  <Badge label={entry.role} color={info.rc.color} bg={info.rc.bg} />
+                  <Badge label={entry.role === "custom" ? (roles.find(r => r.id === entry.customRoleId)?.name ?? "custom") : entry.role} color={info.rc.color} bg={info.rc.bg} />
                   {rowStatus(info)}
                   {rowNoProfile(entry) && <Badge label="No teacher profile" color="#FF5A65" bg="rgba(255,90,101,0.15)" />}
                 </div>
@@ -521,7 +549,7 @@ export default function UserManagement({ teachers, enrolments, students, instrum
                   </td>
                   <td style={{ padding: "11px 14px", fontSize: 12, color: T.muted }}>{info.emailCell}</td>
                   <td style={{ padding: "11px 14px" }}>
-                    <Badge label={entry.role} color={info.rc.color} bg={info.rc.bg} />
+                    <Badge label={entry.role === "custom" ? (roles.find(r => r.id === entry.customRoleId)?.name ?? "custom") : entry.role} color={info.rc.color} bg={info.rc.bg} />
                   </td>
                   <td style={{ padding: "11px 14px" }}>{rowStatus(info)}{rowNoProfile(entry) && <div style={{ marginTop: 4 }}><Badge label="No teacher profile" color="#FF5A65" bg="rgba(255,90,101,0.15)" /></div>}</td>
                   <td style={{ padding: "11px 14px" }}>{rowActions(entry, info)}</td>
@@ -617,8 +645,10 @@ export default function UserManagement({ teachers, enrolments, students, instrum
               <option value="teacher">Teacher</option>
               <option value="admin">Admin</option>
               <option value="sysadmin">Sysadmin</option>
+              <option value="custom">Custom role</option>
             </Sel>
-            {editForm.role !== "teacher" && (() => {
+            {editForm.role === "custom" && roleSelect(editForm.customRoleId, v => { setDirty?.(true); setEditForm(f => ({ ...f, customRoleId: v })); })}
+            {editForm.role !== "teacher" && editForm.role !== "custom" && (() => {
               const linked = hasProfile(editForm.teacherId);
               const also = editForm.alsoTeacher ?? linked;
               return (

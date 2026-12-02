@@ -92,7 +92,8 @@ export default function Dashboard({
   monthSnapshots, monthRevisions, T, isMobile, currentUser,
 }) {
   const now = new Date();
-  const todaySessions = getMergedSessionsForDate(TODAY, enrolments, attendance, calendar);
+  const todaySessions = getMergedSessionsForDate(TODAY, enrolments, attendance, calendar)
+    .filter(s => !(deferrals ?? []).some(d => d.enrolmentId === s.enrolmentId && d.originalDate === TODAY)); // deferred classes happen on their make-up day
   const present = todaySessions.filter(s => s.status === "present").length;
 
   const liveEnrolments = enrolments.filter(e => e.status !== "stopped" || (e.endDate && e.endDate >= TODAY));

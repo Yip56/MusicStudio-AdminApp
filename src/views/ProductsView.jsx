@@ -7,7 +7,7 @@ import { MAX_IMAGES, PRODUCT_SHEET_HEADERS, categoriesOf, planProductImport } fr
 const blank = () => ({ name: "", description: "", category: "", price: "", stock: "", status: "in_stock", published: true });
 const money = p => (p === null || p === undefined ? "No price" : `RM ${Number(p).toFixed(2)}`);
 
-export default function ProductsView({ products = [], actions, T, isMobile, setDirty }) {
+export default function ProductsView({ products = [], actions, T, isMobile, setDirty, readOnly = false }) {
   const [pageError, setPageError, pageShake] = useShakeError();
   const [modal,  setModal]  = useState(null);          // null | "add" | product
   const [form,   setForm]   = useState(blank());
@@ -243,7 +243,7 @@ export default function ProductsView({ products = [], actions, T, isMobile, setD
           {FILTERS.map(([k, l]) => (
             <FilterChip key={k} T={T} label={l} active={filter === k} onClick={() => setFilter(k)} />
           ))}
-          <Btn T={T} onClick={openAdd} style={{ marginLeft: 6, background: "#CB3CFF", color: "#fff", padding: "8px 16px", fontSize: 12 }}>+ Add Product</Btn>
+          {!readOnly && <Btn T={T} onClick={openAdd} style={{ marginLeft: 6, background: "#CB3CFF", color: "#fff", padding: "8px 16px", fontSize: 12 }}>+ Add Product</Btn>}
         </div>
       </div>
       <p style={{ fontSize: 12, color: T.muted, marginBottom: 14 }}>
@@ -253,7 +253,7 @@ export default function ProductsView({ products = [], actions, T, isMobile, setD
       <div style={{ display: "flex", gap: 8, marginBottom: 14, alignItems: "center", flexWrap: "wrap" }}>
         <span style={{ fontSize: 11, color: T.muted, marginRight: 4 }}>Excel:</span>
         <Btn T={T} variant="ghost" style={{ fontSize: 12, padding: "6px 12px", color: T.text }} onClick={downloadTemplate}>Download Template</Btn>
-        <Btn T={T} variant="ghost" style={{ fontSize: 12, padding: "6px 12px", color: T.text }} onClick={() => importRef.current?.click()}>Import Excel</Btn>
+        {!readOnly && <Btn T={T} variant="ghost" style={{ fontSize: 12, padding: "6px 12px", color: T.text }} onClick={() => importRef.current?.click()}>Import Excel</Btn>}
         <input ref={importRef} type="file" accept=".xlsx,.xls" style={{ display: "none" }} onChange={handleImportFile} />
       </div>
 
@@ -280,12 +280,12 @@ export default function ProductsView({ products = [], actions, T, isMobile, setD
                 {p.published ? <Badge label="On website" color="#4ade80" bg="#052e16" /> : <Badge label="Hidden" color="#9ca3af" bg="#1f2937" />}
                 {p.status === "sold_out" && <Badge label="Sold out" color="#fbbf24" bg="#451a03" />}
               </div>
-              <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
+              {!readOnly && <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
                 <Btn T={T} variant="ghost" style={{ padding: "3px 9px", fontSize: 11 }} onClick={() => openEdit(p)}>Edit</Btn>
                 <Btn T={T} variant="ghost" style={{ padding: "3px 9px", fontSize: 11 }} onClick={() => togglePublished(p)}>{p.published ? "Hide" : "Show"}</Btn>
                 {/* pushed to the far end so it isn't hit by accident */}
                 <Btn T={T} variant="ghost" aria-label={`Remove ${p.name}`} style={{ padding: "3px 9px", fontSize: 11, marginLeft: "auto", color: "#FF5A65" }} onClick={() => setRemoving(p)}>Remove</Btn>
-              </div>
+              </div>}
             </div>
           </Card>
         ))}

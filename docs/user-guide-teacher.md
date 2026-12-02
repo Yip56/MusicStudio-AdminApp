@@ -65,15 +65,15 @@ Under **Present / Absent** in the same window there is a **Remarks** box.
 
 A remark belongs to that one class on that one date only. Next week's class starts blank. Only you and the office can see remarks on your classes, and other teachers cannot see or edit them. You can also open a class from the **Rooms** page to read or edit its remark.
 
-### If a student misses a class and you want to schedule a make-up
+### If a student misses a class and you want to schedule a deferred class
 
 This is available for students on a normal (full-fee) plan.
 
 1. Open the class card and click **Defer Class**.
-2. Enter the make-up date. The time starts as the slot straight after the original class, with the same length (a 12:30–13:00 class becomes 13:00–13:30). You can change the start and end time in 5-minute steps.
+2. Enter the deferred date. The time starts as the slot straight after the original class, with the same length (a 12:30–13:00 class becomes 13:00–13:30). You can change the start and end time in 5-minute steps.
 3. If that time is already taken (the same room, teacher or student has another class then), you will see "That time is occupied" and cannot continue. Pick another time or date.
-4. Click **Schedule Makeup**.
-5. The make-up class shows on that date with a purple "Makeup" label. To cancel it, open it and click **Remove Deferral** (or **× Remove makeup**).
+4. Click **Schedule Deferral**.
+5. The deferred class shows on that date with a purple "Deferred" label. To cancel it, open it and click **Remove Deferral**.
 
 ### Changing a student's regular class time
 
@@ -82,7 +82,7 @@ This is available for students on a normal (full-fee) plan.
 3. Choose the new day and start time (5-minute steps). The end time is worked out for you, because the class length (30, 45 or 60 minutes) can't be changed. Only an administrator can change that.
 4. Click **Save**. If the room, you, or the student already have a class then, you will see why and the change is not saved.
 
-This moves the student's regular weekly class. For a one-off change, use a make-up class or book an extra class instead.
+This moves the student's regular weekly class. For a one-off change, use a deferred class or book an extra class instead.
 
 ### Booking an extra, one-off class
 

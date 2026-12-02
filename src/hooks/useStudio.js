@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
 import {
-  collection, getDocs, doc, setDoc, updateDoc, deleteDoc, deleteField, arrayUnion, arrayRemove, writeBatch, runTransaction, onSnapshot, serverTimestamp,
+  collection, addDoc, getDocs, doc, setDoc, updateDoc, deleteDoc, deleteField, arrayUnion, arrayRemove, writeBatch, runTransaction, onSnapshot, serverTimestamp,
 } from "firebase/firestore";
 import { ref as storageRef, uploadBytes, getDownloadURL, deleteObject } from "firebase/storage";
 import { db, storage } from "../firebase.js";
@@ -8,11 +8,12 @@ import { useCollection } from "./useCollection.js";
 import { logActivity } from "../data/activity.js";
 import { diffFields } from "../domain/audit.js";
 import {
-  validateEnrolment, findScheduleConflicts, describeConflict, newEnrolmentDoc, stopEnrolmentPatch,
+  validateEnrolment, findDuplicateEnrolment, findScheduleConflicts, describeConflict, newEnrolmentDoc, stopEnrolmentPatch,
 } from "../domain/enrolments.js";
 import { assertCommissionPct, getBillingPeriod, validateDiscount } from "../domain/billing.js";
 import { newDeposit, collectDeposit, applyDeposit, forfeitDeposit, editDepositAmount, defaultDepositAmount } from "../domain/deposits.js";
 import { buildEnrolmentRow, buildCollectionSnapshot } from "../domain/payroll.js";
+import { validateProgram, programProgress } from "../domain/programs.js";
 import { getInstruments, findUnavailableInstrumentRefs } from "../domain/instruments.js";
 import { ymOfDate } from "../domain/time.js";
 import { shrinkImage } from "../utils/image.js";
@@ -35,28 +36,33 @@ const strip = ({ id, ...rest }) => rest; // never write the doc id into the doc 
  *   settings/studio          { adminFlatFee }
  *   month_snapshots/{ym}     immutable finalized month     month_revisions/{id}  corrections to a finalized month
  */
-export function useStudio({ enabled, actor, fees, contemporaryFees }) {
-  const students   = useCollection("students",         enabled);
-  const enrolments = useCollection("enrolments",       enabled);
+export function useStudio({ enabled, actor, fees, contemporaryFees, perms = {}, deferrals = [] }) {
+  // A custom role is not staff: it reads only the collections its pages need (see firestore.rules customCan)
+  const custom = actor?.role === "custom";
+  const studioView = custom && !!(perms.calendar || perms.students);   // read-only look at the whole studio
+  const staff  = enabled && (!custom || studioView);
+  const students   = useCollection("students",         staff);
+  const enrolments = useCollection("enrolments",       staff);
   // Admin-only collections (see firestore.rules) — teachers never subscribe to them
   const isAdmin    = enabled && (actor?.role === "admin" || actor?.role === "sysadmin");
   const deposits   = useCollection("deposits",         isAdmin);
-  const teachers   = useCollection("teachers",         enabled);
-  const rooms      = useCollection("rooms",            enabled);
-  const attendance = useCollection("attendance",       enabled);
-  const oneOffs    = useCollection("one_off_sessions", enabled);
-  const remarks    = useCollection("class_remarks",    enabled);
-  const overrides  = useCollection("calendar_overrides", enabled);
+  const teachers   = useCollection("teachers",         staff);
+  const rooms      = useCollection("rooms",            staff);
+  const attendance = useCollection("attendance",       staff);
+  const oneOffs    = useCollection("one_off_sessions", staff);
+  const remarks    = useCollection("class_remarks",    enabled && !custom); // internal notes: staff only
+  const overrides  = useCollection("calendar_overrides", staff);
   const discounts  = useCollection("discounts",        isAdmin);
-  const products   = useCollection("products",         isAdmin);
+  const programs   = useCollection("programs",         isAdmin);
+  const products   = useCollection("products",         isAdmin || (custom && !!perms.products));
   const snapshots  = useCollection("month_snapshots",  isAdmin);
   const revisions  = useCollection("month_revisions",  isAdmin);
 
   const [settings, setSettings] = useState({ adminFlatFee: 5 });
   useEffect(() => {
-    if (!enabled) return;
+    if (!staff) return;
     return onSnapshot(doc(db, "settings", "studio"), s => { if (s.exists()) setSettings(p => ({ ...p, ...s.data() })); }, () => {});
-  }, [enabled]);
+  }, [staff]);
 
   const calendar    = useMemo(() => buildCalendar(overrides.items), [overrides.items]);
   const tables      = useMemo(() => ({ fees, contemporaryFees }), [fees, contemporaryFees]);
@@ -66,9 +72,12 @@ export function useStudio({ enabled, actor, fees, contemporaryFees }) {
   const nameOf = id => students.items.find(s => s.id === id)?.name ?? "student";
 
   // ── validation shared by every enrolment write ──────────────────────────────
-  function checkEnrolment(candidate, ignoreId = null) {
+  function checkEnrolment(candidate, ignoreId = null, { conflicts: checkClashes = true, duplicates = true } = {}) {
     const errors = validateEnrolment(candidate, { rooms: rooms.items, teachers: teachers.items, instruments });
     if (errors.length) throw new Error(errors.join(" "));
+    const dup = duplicates && findDuplicateEnrolment(candidate, enrolments.items, { ignoreId, asOf: TODAY });
+    if (dup) throw new Error(dup);
+    if (!checkClashes) return;
     const conflicts = findScheduleConflicts(candidate, enrolments.items, { ignoreId, asOf: TODAY });
     if (conflicts.length) {
       const ctx = { students: students.items, teachers: teachers.items, rooms: rooms.items, anonymous: actor?.role === "teacher" };
@@ -87,33 +96,58 @@ export function useStudio({ enabled, actor, fees, contemporaryFees }) {
     const enrolRef   = doc(collection(db, "enrolments"));
     const e = newEnrolmentDoc({ ...form, studentId: studentRef.id }, { today: TODAY });
     checkEnrolment(e);
-    let dep = newDeposit({ enrolmentId: enrolRef.id, studentId: studentRef.id, amount: depositAmount });
-    if (collectNow) dep = collectDeposit(dep, { by: actor.uid, at: serverTimestamp() });
+    // Program students pay the program's lump sum instead: no deposit
+    let dep = e.programId ? null : newDeposit({ enrolmentId: enrolRef.id, studentId: studentRef.id, amount: depositAmount });
+    if (dep && collectNow) dep = collectDeposit(dep, { by: actor.uid, at: serverTimestamp() });
 
     const batch = writeBatch(db);
     batch.set(studentRef, { name: student.name.trim(), phone: student.phone ?? "", notes: student.notes ?? "", createdAt: serverTimestamp() });
     batch.set(enrolRef, { ...e, createdAt: serverTimestamp() });
-    batch.set(doc(db, "deposits", enrolRef.id), { ...dep, createdAt: serverTimestamp() });
+    if (dep) batch.set(doc(db, "deposits", enrolRef.id), { ...dep, createdAt: serverTimestamp() });
     await batch.commit();
-    await log({ type: "student", action: "register", summary: `Registered ${student.name.trim()} for ${e.instrument}`, entity: { kind: "student", id: studentRef.id } });
-    await log({ type: "deposit", action: collectNow ? "collect" : "create", summary: `Deposit RM ${dep.amount} for ${student.name.trim()} (${e.instrument}) — ${dep.status}`, entity: { kind: "enrolment", id: enrolRef.id } });
+    await log({ type: "student", action: "register", summary: `Registered ${student.name.trim()} for ${e.programId ? `${e.programName} program (${e.instrument}, RM ${e.programPrice})` : e.instrument}`, entity: { kind: "student", id: studentRef.id } });
+    if (dep) await log({ type: "deposit", action: collectNow ? "collect" : "create", summary: `Deposit RM ${dep.amount} for ${student.name.trim()} (${e.instrument}) — ${dep.status}`, entity: { kind: "enrolment", id: enrolRef.id } });
     return { studentId: studentRef.id, enrolmentId: enrolRef.id };
   }
 
   /** A second (third…) instrument for an existing student. */
-  async function addEnrolment({ studentId, enrolment: form, depositAmount, collectNow = false }) {
+  async function addEnrolment({ studentId, enrolment: form, depositAmount, collectNow = false, endsProgram = null }) {
     const enrolRef = doc(collection(db, "enrolments"));
     const e = newEnrolmentDoc({ ...form, studentId }, { today: TODAY });
-    checkEnrolment(e);
+    checkEnrolment(e, endsProgram?.id ?? null);   // the program class being replaced doesn't clash with its successor
     let dep = newDeposit({ enrolmentId: enrolRef.id, studentId, amount: depositAmount });
     if (collectNow) dep = collectDeposit(dep, { by: actor.uid, at: serverTimestamp() });
     const batch = writeBatch(db);
+    if (endsProgram) batch.update(doc(db, "enrolments", endsProgram.id), { ...endProgramPatch(endsProgram), programContinued: true }); // kept only as a record (Payroll → Programs)
     batch.set(enrolRef, { ...e, createdAt: serverTimestamp() });
     batch.set(doc(db, "deposits", enrolRef.id), { ...dep, createdAt: serverTimestamp() });
     await batch.commit();
     await log({ type: "enrolment", action: "create", summary: `New enrolment: ${nameOf(studentId)} — ${e.instrument}`, entity: { kind: "enrolment", id: enrolRef.id } });
     await log({ type: "deposit", action: collectNow ? "collect" : "create", summary: `Deposit RM ${dep.amount} for ${nameOf(studentId)} (${e.instrument}) — ${dep.status}`, entity: { kind: "enrolment", id: enrolRef.id } });
     return enrolRef.id;
+  }
+
+  // A program ends on the day of its last attended lesson (today if none); its lessons stay on the calendar until then.
+  const endProgramPatch = e => ({ status: "stopped", endDate: programProgress(e, attendance.items, deferrals).lastDate ?? TODAY, programEnded: true });
+
+  /** Admin ends a program student's program without continuing. */
+  async function endProgram(e) {
+    await updateDoc(doc(db, "enrolments", e.id), endProgramPatch(e));
+    await log({ type: "enrolment", action: "stop", summary: `Ended ${e.programName} program for ${nameOf(e.studentId)}`, entity: { kind: "enrolment", id: e.id } });
+  }
+
+  async function saveProgram(id, data) {
+    const errors = validateProgram(data, programs.items, id);
+    if (errors.length) throw new Error(errors.join(" "));
+    const body = { name: data.name.trim(), description: (data.description ?? "").trim(), lessons: Number(data.lessons), price: Number(data.price) };
+    if (id) await updateDoc(doc(db, "programs", id), body);
+    else id = (await addDoc(collection(db, "programs"), { ...body, createdAt: serverTimestamp() })).id;
+    await log({ type: "settings", action: "update", summary: `Saved program "${body.name}" (${body.lessons} lessons, RM ${body.price})`, entity: { kind: "program", id } });
+  }
+
+  async function removeProgram(p) {
+    await deleteDoc(doc(db, "programs", p.id));
+    await log({ type: "settings", action: "delete", summary: `Deleted program "${p.name}"`, entity: { kind: "program", id: p.id } });
   }
 
   async function saveStudent(id, data) {
@@ -130,9 +164,22 @@ export function useStudio({ enabled, actor, fees, contemporaryFees }) {
    */
   async function updateEnrolment(prev, patch) {
     const next = { ...prev, ...patch };
-    if (["schedule", "teacherId", "instrument", "grade", "syllabus"].some(k => k in patch)) checkEnrolment(next, prev.id);
+    if (["schedule", "teacherId", "instrument", "grade", "syllabus"].some(k => k in patch)) {
+      // Clashes only matter when the class itself moved: editing a fee or deposit must not re-check an unchanged slot
+      const moved = ["dayOfWeek", "startTime", "endTime", "roomId"].some(k => next.schedule?.[k] !== prev.schedule?.[k])
+        || next.teacherId !== prev.teacherId || next.instrument !== prev.instrument;
+      checkEnrolment(next, prev.id, { conflicts: moved, duplicates: next.instrument !== prev.instrument });
+    }
     if ("commissionPct" in patch && patch.commissionPct !== null) assertCommissionPct(patch.commissionPct);
     await updateDoc(doc(db, "enrolments", prev.id), patch);
+
+    // The deposit defaults to the monthly fee: if it still equals the old fee, it follows the new one (a custom amount is left alone)
+    const dep = deposits.items.find(d => d.id === prev.id);
+    if (dep && ["pending", "held"].includes(dep.status)) {
+      const oldFee = defaultDepositAmount(prev, "9999-99", fees, contemporaryFees);
+      const newFee = defaultDepositAmount(next, "9999-99", fees, contemporaryFees);
+      if (newFee > 0 && newFee !== oldFee && Number(dep.amount) === oldFee) await editDepositFor(prev.id, newFee);
+    }
 
     const who = `${nameOf(prev.studentId)} (${prev.instrument ?? "no instrument"})`;
     const entity = { kind: "enrolment", id: prev.id };
@@ -590,13 +637,13 @@ export function useStudio({ enabled, actor, fees, contemporaryFees }) {
   return {
     students: students.items, enrolments: enrolments.items, deposits: deposits.items,
     teachers: teachers.items, rooms: rooms.items, attendance: attendance.items,
-    oneOffSessions: oneOffs.items, remarks: remarks.items, discounts: discounts.items, products: products.items,
+    oneOffSessions: oneOffs.items, remarks: remarks.items, discounts: discounts.items, programs: programs.items, products: products.items,
     monthSnapshots: snapshots.items, monthRevisions: revisions.items,
     adminFlatFee: settings.adminFlatFee, instruments, tables, calendar,
-    loaded: [students, enrolments, teachers, rooms].every(c => c.loaded),
+    loaded: (!staff || [students, enrolments, teachers, rooms].every(c => c.loaded)) && (!custom || !perms.products || products.loaded),
     log,
     actions: {
-      registerStudent, addEnrolment, saveStudent, updateEnrolment, stopEnrolment, applyDepositNow, removeStudent, removeEnrolment,
+      registerStudent, addEnrolment, endProgram, saveProgram, removeProgram, saveStudent, updateEnrolment, stopEnrolment, applyDepositNow, removeStudent, removeEnrolment,
       collectDepositFor, editDepositFor, forfeitDepositFor, backfillDeposit,
       saveTeacher, removeTeacher, saveRoom, removeRoom, saveProduct, removeProduct, importProducts,
       setDayOverride, clearDayOverride, runFifthLessons, clearFifthLesson,
